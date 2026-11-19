@@ -1,20 +1,20 @@
 import { FastifyInstance } from 'fastify';
-import { eq, desc } from 'drizzle-orm';
+import { eq, desc, asc } from 'drizzle-orm';
 import { db } from '../db/index.js';
-import { merchants, storeLocations } from '../db/schema.js';
+import { categories, merchants, storeLocations } from '../db/schema.js';
 import { z } from 'zod';
 
 const merchantSchema = z.object({
   id: z.string().optional(),
-  name: z.string().min(1),
-  slug: z.string().min(1),
-  initial: z.string().default('M'),
-  logoBg: z.string().default('#075E50'),
-  logoColor: z.string().default('#FFFFFF'),
-  logoUrl: z.string().optional(),
-  bannerUrl: z.string().optional(),
-  categoryId: z.string().optional(),
-  website: z.string().optional(),
+  name: z.string().min(1, 'Franchise brand name is required'),
+  slug: z.string().optional().nullable(),
+  initial: z.string().optional().nullable(),
+  logoBg: z.string().optional().nullable().default('#075E50'),
+  logoColor: z.string().optional().nullable().default('#FFFFFF'),
+  logoUrl: z.string().optional().nullable(),
+  bannerUrl: z.string().optional().nullable(),
+  categoryId: z.string().optional().nullable(),
+  website: z.string().optional().nullable(),
 });
 
 const storeLocationSchema = z.object({
@@ -44,12 +44,21 @@ const storeLocationSchema = z.object({
 });
 
 export async function merchantRoutes(fastify: FastifyInstance) {
-  // List all merchants
+  // List all categories
+  fastify.get('/api/v1/categories', async (_req, reply) => {
+    const list = await db.query.categories.findMany({
+      orderBy: [asc(categories.displayOrder)],
+    });
+    return reply.send(list);
+  });
+
+  // List all merchants / franchises
   fastify.get('/api/v1/merchants', async (_req, reply) => {
     const list = await db.query.merchants.findMany({
       with: {
         category: true,
         locations: true,
+        flyers: true,
       },
       orderBy: [desc(merchants.createdAt)],
     });
@@ -68,38 +77,74 @@ export async function merchantRoutes(fastify: FastifyInstance) {
     });
 
     if (!merchant) {
-      return reply.status(404).send({ error: 'Merchant not found' });
+      return reply.status(404).send({ error: 'Franchise not found' });
     }
     return reply.send(merchant);
   });
 
-  // Create merchant
+  // Create merchant / franchise
   fastify.post('/api/v1/merchants', async (req, reply) => {
     const parsed = merchantSchema.parse(req.body);
     const id = parsed.id || `merch_${Date.now().toString(36)}`;
+    const slug =
+      (parsed.slug && parsed.slug.trim()) ||
+      parsed.name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/(^-|-$)/g, '') ||
+      `franchise-${Date.now().toString(36)}`;
+    const initial =
+      (parsed.initial && parsed.initial.trim()) ||
+      parsed.name.trim().charAt(0).toUpperCase();
+
     const [inserted] = await db
       .insert(merchants)
-      .values({ ...parsed, id })
+      .values({
+        id,
+        name: parsed.name.trim(),
+        slug,
+        initial,
+        logoBg: parsed.logoBg || '#075E50',
+        logoColor: parsed.logoColor || '#FFFFFF',
+        logoUrl: parsed.logoUrl || null,
+        bannerUrl: parsed.bannerUrl || null,
+        categoryId: parsed.categoryId || null,
+        website: parsed.website || null,
+      })
       .returning();
     return reply.status(201).send(inserted);
   });
 
-  // Update merchant
+  // Update merchant / franchise
   fastify.put<{ Params: { id: string } }>('/api/v1/merchants/:id', async (req, reply) => {
     const parsed = merchantSchema.partial().parse(req.body);
+    const updateData: Record<string, unknown> = {
+      ...parsed,
+      updatedAt: new Date(),
+    };
+    if (parsed.name && !parsed.slug) {
+      updateData.slug = parsed.name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/(^-|-$)/g, '');
+    }
+    if (parsed.name && !parsed.initial) {
+      updateData.initial = parsed.name.trim().charAt(0).toUpperCase();
+    }
+
     const [updated] = await db
       .update(merchants)
-      .set({ ...parsed, updatedAt: new Date() })
+      .set(updateData)
       .where(eq(merchants.id, req.params.id))
       .returning();
 
     if (!updated) {
-      return reply.status(404).send({ error: 'Merchant not found' });
+      return reply.status(404).send({ error: 'Franchise not found' });
     }
     return reply.send(updated);
   });
 
-  // Delete merchant
+  // Delete merchant / franchise
   fastify.delete<{ Params: { id: string } }>('/api/v1/merchants/:id', async (req, reply) => {
     const [deleted] = await db
       .delete(merchants)
@@ -107,7 +152,7 @@ export async function merchantRoutes(fastify: FastifyInstance) {
       .returning();
 
     if (!deleted) {
-      return reply.status(404).send({ error: 'Merchant not found' });
+      return reply.status(404).send({ error: 'Franchise not found' });
     }
     return reply.send({ success: true, deletedId: deleted.id });
   });
