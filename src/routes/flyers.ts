@@ -1,5 +1,5 @@
 import { FastifyInstance } from 'fastify';
-import { eq, desc, and } from 'drizzle-orm';
+import { eq, desc, and, or, isNull, gt } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { flyers, flyerPages, hotspots } from '../db/schema.js';
 import { z } from 'zod';
@@ -15,7 +15,7 @@ const flyerSchema = z.object({
   validFrom: z.string().optional().transform((val) => (val ? new Date(val) : undefined)),
   validTo: z.string().optional().transform((val) => (val ? new Date(val) : undefined)),
   flyerImageUrl: z.string().min(1),
-  aspectRatio: z.number().default(1.414),
+  aspectRatio: z.number().default(1.7778),
   status: z.enum(['draft', 'published', 'archived']).default('published'),
   pageCount: z.number().default(1),
 });
@@ -38,10 +38,10 @@ const batchHotspotsSchema = z.object({
 
 export async function flyerRoutes(fastify: FastifyInstance) {
   // List all flyers
-  fastify.get<{ Querystring: { status?: string; merchantId?: string; storeLocationId?: string } }>(
+  fastify.get<{ Querystring: { status?: string; merchantId?: string; storeLocationId?: string; includeExpired?: string } }>(
     '/api/v1/flyers',
     async (req, reply) => {
-      const { status, merchantId, storeLocationId } = req.query;
+      const { status, merchantId, storeLocationId, includeExpired } = req.query;
       const conditions = [];
 
       if (status) {
@@ -52,6 +52,10 @@ export async function flyerRoutes(fastify: FastifyInstance) {
       }
       if (storeLocationId) {
         conditions.push(eq(flyers.storeLocationId, storeLocationId));
+      }
+      // If includeExpired is not requested (e.g. mobile shopper or public view), exclude expired flyers
+      if (includeExpired !== 'true') {
+        conditions.push(or(isNull(flyers.validTo), gt(flyers.validTo, new Date())));
       }
 
       const list = await db.query.flyers.findMany({
