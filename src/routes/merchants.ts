@@ -4,6 +4,13 @@ import { db } from '../db/index.js';
 import { categories, merchants, storeLocations } from '../db/schema.js';
 import { z } from 'zod';
 
+const categorySchema = z.object({
+  id: z.string().optional(),
+  name: z.string().min(1, 'Category name is required'),
+  icon: z.string().optional().nullable().default('tag'),
+  displayOrder: z.number().optional().default(0),
+});
+
 const merchantSchema = z.object({
   id: z.string().optional(),
   name: z.string().min(1, 'Franchise brand name is required'),
@@ -50,6 +57,68 @@ export async function merchantRoutes(fastify: FastifyInstance) {
       orderBy: [asc(categories.displayOrder)],
     });
     return reply.send(list);
+  });
+
+  // Create category
+  fastify.post('/api/v1/categories', async (req, reply) => {
+    const parsed = categorySchema.parse(req.body);
+    const id =
+      (parsed.id && parsed.id.trim()) ||
+      parsed.name
+        .toLowerCase()
+        .trim()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/(^_|_$)/g, '') ||
+      `cat_${Date.now().toString(36)}`;
+
+    const [inserted] = await db
+      .insert(categories)
+      .values({
+        id,
+        name: parsed.name.trim(),
+        icon: parsed.icon || 'tag',
+        displayOrder: parsed.displayOrder ?? 0,
+      })
+      .returning();
+    return reply.status(201).send(inserted);
+  });
+
+  // Update category
+  fastify.put<{ Params: { id: string } }>('/api/v1/categories/:id', async (req, reply) => {
+    const parsed = categorySchema.partial().parse(req.body);
+    const [updated] = await db
+      .update(categories)
+      .set({
+        ...(parsed.name ? { name: parsed.name.trim() } : {}),
+        ...(parsed.icon !== undefined ? { icon: parsed.icon } : {}),
+        ...(parsed.displayOrder !== undefined ? { displayOrder: parsed.displayOrder } : {}),
+      })
+      .where(eq(categories.id, req.params.id))
+      .returning();
+
+    if (!updated) {
+      return reply.status(404).send({ error: 'Category not found' });
+    }
+    return reply.send(updated);
+  });
+
+  // Delete category
+  fastify.delete<{ Params: { id: string } }>('/api/v1/categories/:id', async (req, reply) => {
+    // Safely detach merchants referencing this category
+    await db
+      .update(merchants)
+      .set({ categoryId: null })
+      .where(eq(merchants.categoryId, req.params.id));
+
+    const [deleted] = await db
+      .delete(categories)
+      .where(eq(categories.id, req.params.id))
+      .returning();
+
+    if (!deleted) {
+      return reply.status(404).send({ error: 'Category not found' });
+    }
+    return reply.send({ success: true, deletedId: deleted.id });
   });
 
   // List all merchants / franchises
