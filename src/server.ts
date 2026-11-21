@@ -14,6 +14,7 @@ import { dealRoutes } from './routes/deals.js';
 import { statsRoutes } from './routes/stats.js';
 import { uploadRoutes } from './routes/upload.js';
 import { authRoutes } from './routes/auth.js';
+import { searchRoutes } from './routes/search.js';
 
 dotenv.config();
 
@@ -58,6 +59,7 @@ async function start() {
   await fastify.register(statsRoutes);
   await fastify.register(uploadRoutes);
   await fastify.register(authRoutes);
+  await fastify.register(searchRoutes);
 
   // Root route
   fastify.get('/', async (_req, reply) => {
