@@ -2,7 +2,7 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import sharp from 'sharp';
-import { createWorker } from 'tesseract.js';
+import { createWorker, type Worker as TesseractWorker } from 'tesseract.js';
 import { cropFlyerArea, CropRect } from './image-crop.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -178,14 +178,12 @@ Return ONLY valid JSON with this exact structure:
  * Built-in Standalone OCR Engine using Tesseract.js with spatial text/price clustering.
  * Runs completely locally without requiring any external paid API keys.
  */
-async function detectWithLocalOcr(imageBuffer: Buffer): Promise<DetectedItem[]> {
+async function detectWithLocalOcr(imageBuffer: Buffer, worker: TesseractWorker): Promise<DetectedItem[]> {
   const metadata = await sharp(imageBuffer).metadata();
   const imgW = metadata.width || 1000;
   const imgH = metadata.height || 1000;
 
-  const worker = await createWorker('eng');
   const ret = await worker.recognize(imageBuffer);
-  await worker.terminate();
 
   const lines = (ret.data as any).lines || [];
   const items: DetectedItem[] = [];
@@ -246,33 +244,9 @@ async function detectWithLocalOcr(imageBuffer: Buffer): Promise<DetectedItem[]> 
   // Find blocks with prices and expand bounding box around them to capture product image and title
   const priceBlocks = blocks.filter((b) => b.hasPrice && b.price && b.price > 0 && b.price < 500);
 
-  // If no price tags detected, fallback to dividing flyer into standard circular grid
+  // No price tags found in this tile: report nothing rather than inventing deals
   if (priceBlocks.length === 0) {
-    // Generate default grid of deals
-    const cols = 2;
-    const rows = 3;
-    const w = 0.44;
-    const h = 0.26;
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        const x = 0.04 + c * 0.48;
-        const y = 0.12 + r * 0.28;
-        items.push({
-          tempId: `ocr_grid_${r}_${c}`,
-          name: `Flyer Deal Item ${r * cols + c + 1}`,
-          brand: '',
-          description: 'Promotional circular item',
-          offerPrice: 4.99 + (r * cols + c),
-          regularPrice: 6.99 + (r * cols + c),
-          unit: 'each',
-          badgeText: 'FEATURED',
-          category: 'General',
-          box: { x, y, width: w, height: h },
-          confidence: 0.75,
-        });
-      }
-    }
-    return items;
+    return [];
   }
 
   let index = 0;
@@ -330,48 +304,137 @@ async function detectWithLocalOcr(imageBuffer: Buffer): Promise<DetectedItem[]> 
     });
   }
 
-  // Deduplicate overlapping boxes
-  const deduplicated: DetectedItem[] = [];
-  for (const item of items) {
-    const isOverlapping = deduplicated.some((existing) => {
-      const dx = Math.abs(existing.box.x - item.box.x);
-      const dy = Math.abs(existing.box.y - item.box.y);
-      return dx < 0.12 && dy < 0.12;
-    });
-    if (!isOverlapping) {
-      deduplicated.push(item);
-    }
-  }
+  return items;
+}
 
-  return deduplicated.slice(0, 16);
+
+/** Taller than this (height / width) counts as a "long" scrolling flyer and is scanned in tiles. */
+const LONG_FLYER_RATIO = 1.8;
+/** Each tile is roughly this tall (height / width) so text stays legible to the detector. */
+const TILE_RATIO = 1.5;
+/** Fraction of each tile repeated in the next one, so deals on a seam are seen whole at least once. */
+const TILE_OVERLAP = 0.15;
+const MAX_ITEMS_PER_TILE = 60;
+
+interface Tile {
+  top: number; // pixel offset in the full flyer
+  height: number; // pixel height of this tile
+}
+
+/** Splits a long flyer into overlapping full-width tiles. Short flyers stay a single tile. */
+function planTiles(width: number, height: number): Tile[] {
+  if (height / width <= LONG_FLYER_RATIO) {
+    return [{ top: 0, height }];
+  }
+  const tileHeight = Math.round(width * TILE_RATIO);
+  const step = Math.round(tileHeight * (1 - TILE_OVERLAP));
+  const tiles: Tile[] = [];
+  for (let top = 0; ; top += step) {
+    const h = Math.min(tileHeight, height - top);
+    tiles.push({ top, height: h });
+    if (top + h >= height) break;
+  }
+  return tiles;
+}
+
+function intersectionOverUnion(a: CropRect, b: CropRect): number {
+  const x1 = Math.max(a.x, b.x);
+  const y1 = Math.max(a.y, b.y);
+  const x2 = Math.min(a.x + a.width, b.x + b.width);
+  const y2 = Math.min(a.y + a.height, b.y + b.height);
+  const inter = Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
+  if (inter === 0) return 0;
+  const union = a.width * a.height + b.width * b.height - inter;
+  return inter / union;
+}
+
+/** Keeps the most confident detection when the same deal is found in two overlapping tiles. */
+function mergeDuplicates(items: DetectedItem[]): DetectedItem[] {
+  const sorted = [...items].sort((a, b) => b.confidence - a.confidence);
+  const kept: DetectedItem[] = [];
+  for (const item of sorted) {
+    const duplicate = kept.some((k) => intersectionOverUnion(k.box, item.box) > 0.5);
+    if (!duplicate) kept.push(item);
+  }
+  return kept;
+}
+
+/** Maps a detection from tile-local normalized coordinates to full-flyer coordinates. */
+function mapTileItemToFlyer(item: DetectedItem, tile: Tile, flyerHeight: number): DetectedItem {
+  const y = (tile.top + item.box.y * tile.height) / flyerHeight;
+  const height = (item.box.height * tile.height) / flyerHeight;
+  const clampedY = Math.max(0, Math.min(0.98, y));
+  return {
+    ...item,
+    box: {
+      x: item.box.x,
+      y: clampedY,
+      width: item.box.width,
+      height: Math.max(0.01, Math.min(1 - clampedY, height)),
+    },
+  };
 }
 
 /**
- * Main detection orchestrator:
- * Uses Gemini Vision if key is available; falls back to Tesseract OCR.
- * Automatically crops thumbnail images from the flyer banner for each detected area!
+ * Main detection orchestrator.
+ * - Long flyers (e.g. a tall scroll-style circular) are split into overlapping tiles so each
+ *   deal is read at a legible scale; detections are mapped back onto the full flyer and
+ *   duplicates from overlapping tiles are merged.
+ * - Uses Gemini Vision if a key is available (per tile), falling back to local Tesseract OCR.
+ * - Crops a thumbnail for each detected deal from the full flyer.
  */
 export async function autoDetectFlyerProducts(options: DetectionOptions): Promise<DetectedItem[]> {
   const { imagePathOrUrl, useAi = true, apiKey = process.env.GEMINI_API_KEY, cropThumbnails = true } = options;
 
   const { buffer, mimeType } = await getImageBuffer(imagePathOrUrl);
+  const meta = await sharp(buffer).metadata();
+  const flyerWidth = meta.width || 1080;
+  const flyerHeight = meta.height || 1920;
+  const tiles = planTiles(flyerWidth, flyerHeight);
 
-  let detectedItems: DetectedItem[] = [];
+  const useGemini = useAi && Boolean(apiKey);
+  let worker: TesseractWorker | null = null;
+  const getWorker = async () => {
+    if (!worker) worker = await createWorker('eng');
+    return worker;
+  };
 
-  if (useAi && apiKey) {
-    try {
-      console.log('✨ Running Multimodal AI Vision detection on flyer...');
-      detectedItems = await detectWithGeminiVision(buffer, mimeType, apiKey);
-    } catch (err: any) {
-      console.warn(`AI Vision failed, falling back to local OCR engine: ${err.message}`);
-      detectedItems = await detectWithLocalOcr(buffer);
+  const allItems: DetectedItem[] = [];
+  try {
+    for (let t = 0; t < tiles.length; t++) {
+      const tile = tiles[t];
+      const tileBuffer =
+        tiles.length === 1
+          ? buffer
+          : await sharp(buffer)
+              .extract({ left: 0, top: tile.top, width: flyerWidth, height: tile.height })
+              .png()
+              .toBuffer();
+      const tileMime = tiles.length === 1 ? mimeType : 'image/png';
+
+      let tileItems: DetectedItem[] = [];
+      if (useGemini) {
+        try {
+          tileItems = await detectWithGeminiVision(tileBuffer, tileMime, apiKey as string);
+        } catch (err: any) {
+          console.warn(`AI Vision failed on tile ${t + 1}/${tiles.length}, using OCR: ${err.message}`);
+          tileItems = await detectWithLocalOcr(tileBuffer, await getWorker());
+        }
+      } else {
+        tileItems = await detectWithLocalOcr(tileBuffer, await getWorker());
+      }
+
+      tileItems
+        .slice(0, MAX_ITEMS_PER_TILE)
+        .forEach((item) => allItems.push(mapTileItemToFlyer(item, tile, flyerHeight)));
     }
-  } else {
-    console.log('🔍 Running Local OCR Engine with price clustering on flyer...');
-    detectedItems = await detectWithLocalOcr(buffer);
+  } finally {
+    if (worker) await (worker as TesseractWorker).terminate();
   }
 
-  // Crop product thumbnails directly from the flyer banner regions
+  const detectedItems = mergeDuplicates(allItems);
+
+  // Crop product thumbnails directly from the flyer for each detected area
   if (cropThumbnails && detectedItems.length > 0) {
     for (const item of detectedItems) {
       try {

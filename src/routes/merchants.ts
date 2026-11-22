@@ -1,7 +1,13 @@
 import { FastifyInstance } from 'fastify';
 import { eq, desc, asc } from 'drizzle-orm';
 import { db } from '../db/index.js';
-import { categories, merchants, storeLocations } from '../db/schema.js';
+import {
+  categories,
+  merchants,
+  storeLocations,
+  DEFAULT_PRIVACY_POLICY_URL,
+  DEFAULT_TERMS_URL,
+} from '../db/schema.js';
 import { z } from 'zod';
 
 const categorySchema = z.object({
@@ -22,6 +28,8 @@ const merchantSchema = z.object({
   bannerUrl: z.string().optional().nullable(),
   categoryId: z.string().optional().nullable(),
   website: z.string().optional().nullable(),
+  privacyPolicyUrl: z.string().url().optional().nullable(),
+  termsUrl: z.string().url().optional().nullable(),
 });
 
 const storeLocationSchema = z.object({
@@ -48,6 +56,8 @@ const storeLocationSchema = z.object({
     .nullable(),
   phone: z.string().optional().nullable(),
   logoUrl: z.string().optional().nullable(),
+  privacyPolicyUrl: z.string().url().optional().nullable(),
+  termsUrl: z.string().url().optional().nullable(),
 });
 
 export async function merchantRoutes(fastify: FastifyInstance) {
@@ -179,6 +189,8 @@ export async function merchantRoutes(fastify: FastifyInstance) {
         bannerUrl: parsed.bannerUrl || null,
         categoryId: parsed.categoryId || null,
         website: parsed.website || null,
+        privacyPolicyUrl: parsed.privacyPolicyUrl || DEFAULT_PRIVACY_POLICY_URL,
+        termsUrl: parsed.termsUrl || DEFAULT_TERMS_URL,
       })
       .returning();
     return reply.status(201).send(inserted);
@@ -191,6 +203,13 @@ export async function merchantRoutes(fastify: FastifyInstance) {
       ...parsed,
       updatedAt: new Date(),
     };
+    // Legal URLs are NOT NULL on franchises: clearing them falls back to the static default
+    if (parsed.privacyPolicyUrl === null || parsed.privacyPolicyUrl === '') {
+      updateData.privacyPolicyUrl = DEFAULT_PRIVACY_POLICY_URL;
+    }
+    if (parsed.termsUrl === null || parsed.termsUrl === '') {
+      updateData.termsUrl = DEFAULT_TERMS_URL;
+    }
     if (parsed.name && !parsed.slug) {
       updateData.slug = parsed.name
         .toLowerCase()

@@ -263,10 +263,10 @@ export async function flyerRoutes(fastify: FastifyInstance) {
         cropThumbnails: true,
       });
 
-      // 2. Fetch existing products for merchant (or all if not specified)
-      const existingProducts = await db.query.products.findMany({
-        where: targetMerchantId ? eq(products.merchantId, targetMerchantId) : undefined,
-      });
+      // 2. Products are scoped per flyer: only match against this flyer's products
+      const existingProducts = body.flyerId
+        ? await db.query.products.findMany({ where: eq(products.flyerId, body.flyerId) })
+        : [];
 
       const processedItems = [];
       const newHotspotsToInsert = [];
@@ -301,6 +301,8 @@ export async function flyerRoutes(fastify: FastifyInstance) {
               unit: item.unit || 'each',
               category: item.category || 'General',
               imageUrl: item.croppedImageUrl || targetImageUrl,
+              flyerId: body.flyerId || null,
+              options: [],
             })
             .returning();
 
@@ -316,7 +318,7 @@ export async function flyerRoutes(fastify: FastifyInstance) {
           product: bestMatch,
         });
 
-        if (assignedProductId) {
+        if (assignedProductId && body.flyerId) {
           newHotspotsToInsert.push({
             id: `hs_auto_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
             flyerId: body.flyerId || '',

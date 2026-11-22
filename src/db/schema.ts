@@ -7,8 +7,13 @@ import {
   integer,
   boolean,
   uuid,
+  jsonb,
 } from 'drizzle-orm/pg-core';
 import { relations } from 'drizzle-orm';
+
+/** Static default legal URLs applied to every franchise (existing and new). */
+export const DEFAULT_PRIVACY_POLICY_URL = 'https://flip.app/privacy';
+export const DEFAULT_TERMS_URL = 'https://flip.app/terms';
 
 export const categories = pgTable('categories', {
   id: text('id').primaryKey(), // e.g. 'groceries', 'pharmacy', 'home', 'beauty'
@@ -28,6 +33,8 @@ export const merchants = pgTable('merchants', {
   bannerUrl: text('banner_url'),
   categoryId: text('category_id').references(() => categories.id),
   website: text('website'),
+  privacyPolicyUrl: text('privacy_policy_url').notNull().default(DEFAULT_PRIVACY_POLICY_URL),
+  termsUrl: text('terms_url').notNull().default(DEFAULT_TERMS_URL),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
@@ -46,6 +53,9 @@ export const storeLocations = pgTable('store_locations', {
   longitude: doublePrecision('longitude'),
   phone: text('phone'),
   logoUrl: text('logo_url'),
+  /** Optional per-store overrides; null means "use the franchise default". */
+  privacyPolicyUrl: text('privacy_policy_url'),
+  termsUrl: text('terms_url'),
 });
 
 export const flyers = pgTable('flyers', {
@@ -80,8 +90,16 @@ export const flyerPages = pgTable('flyer_pages', {
   height: integer('height'),
 });
 
+/** Product options / variants, e.g. [{ "label": "Size", "value": "500 g" }] */
+export interface ProductOption {
+  label: string;
+  value: string;
+}
+
 export const products = pgTable('products', {
   id: text('id').primaryKey(),
+  /** Products belong to the flyer they were parsed from / created for. */
+  flyerId: text('flyer_id').references(() => flyers.id, { onDelete: 'cascade' }),
   merchantId: text('merchant_id').references(() => merchants.id, { onDelete: 'set null' }),
   name: text('name').notNull(),
   brand: text('brand').notNull().default(''),
@@ -91,6 +109,8 @@ export const products = pgTable('products', {
   unit: text('unit').default('each'),
   category: text('category').notNull().default('General'),
   sku: text('sku'),
+  upc: text('upc'),
+  options: jsonb('options').$type<ProductOption[]>().default([]).notNull(),
   imageUrl: text('image_url').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });
@@ -173,6 +193,7 @@ export const flyersRelations = relations(flyers, ({ one, many }) => ({
   }),
   pages: many(flyerPages),
   hotspots: many(hotspots),
+  products: many(products),
 }));
 
 export const flyerPagesRelations = relations(flyerPages, ({ one, many }) => ({
@@ -187,6 +208,10 @@ export const productsRelations = relations(products, ({ one, many }) => ({
   merchant: one(merchants, {
     fields: [products.merchantId],
     references: [merchants.id],
+  }),
+  flyer: one(flyers, {
+    fields: [products.flyerId],
+    references: [flyers.id],
   }),
   hotspots: many(hotspots),
   deals: many(deals),

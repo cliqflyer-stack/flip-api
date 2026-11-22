@@ -15,16 +15,27 @@ const productSchema = z.object({
   unit: z.string().default('each'),
   category: z.string().default('General'),
   sku: z.string().optional().nullable(),
+  upc: z.string().optional().nullable(),
+  options: z
+    .array(z.object({ label: z.string().min(1), value: z.string() }))
+    .optional()
+    .default([]),
+  flyerId: z.string().optional().nullable(),
   imageUrl: z.string().min(1),
 });
 
 export async function productRoutes(fastify: FastifyInstance) {
   // List products with optional search query & category filter
-  fastify.get<{ Querystring: { q?: string; category?: string; merchantId?: string } }>(
+  fastify.get<{ Querystring: { q?: string; category?: string; merchantId?: string; flyerId?: string } }>(
     '/api/v1/products',
     async (req, reply) => {
-      const { q, category, merchantId } = req.query;
+      const { q, category, merchantId, flyerId } = req.query;
       const conditions = [];
+
+      // Products are scoped to the flyer they belong to
+      if (flyerId) {
+        conditions.push(eq(products.flyerId, flyerId));
+      }
 
       if (category) {
         conditions.push(eq(products.category, category));
