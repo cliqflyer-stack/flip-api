@@ -3,6 +3,7 @@ import { eq, desc, ilike, or, and } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { products } from '../db/schema.js';
 import { z } from 'zod';
+import { requireAdmin } from '../services/auth.js';
 
 const productSchema = z.object({
   id: z.string().optional(),
@@ -81,7 +82,7 @@ export async function productRoutes(fastify: FastifyInstance) {
   });
 
   // Create product
-  fastify.post('/api/v1/products', async (req, reply) => {
+  fastify.post('/api/v1/products', { preParsing: requireAdmin }, async (req, reply) => {
     const parsed = productSchema.parse(req.body);
     const id = parsed.id || `prod_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const [inserted] = await db
@@ -95,7 +96,7 @@ export async function productRoutes(fastify: FastifyInstance) {
   });
 
   // Update product
-  fastify.put<{ Params: { id: string } }>('/api/v1/products/:id', async (req, reply) => {
+  fastify.put<{ Params: { id: string } }>('/api/v1/products/:id', { preParsing: requireAdmin }, async (req, reply) => {
     const parsed = productSchema.partial().parse(req.body);
     const [updated] = await db
       .update(products)
@@ -110,7 +111,7 @@ export async function productRoutes(fastify: FastifyInstance) {
   });
 
   // Delete product
-  fastify.delete<{ Params: { id: string } }>('/api/v1/products/:id', async (req, reply) => {
+  fastify.delete<{ Params: { id: string } }>('/api/v1/products/:id', { preParsing: requireAdmin }, async (req, reply) => {
     const [deleted] = await db
       .delete(products)
       .where(eq(products.id, req.params.id))

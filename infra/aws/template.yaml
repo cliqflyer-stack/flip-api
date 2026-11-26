@@ -1,0 +1,257 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Flip API starter - EC2 (API), RDS Postgres (data), S3 (flyers and images)
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: Public subnet for the API instance
+  HttpCidr:
+    Type: String
+    Description: Who may reach the API on port 80. Keep it to your own IP until write endpoints require auth.
+  Ami:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64
+  InstanceType:
+    Type: String
+    Default: t4g.micro
+  DbInstanceClass:
+    Type: String
+    Default: db.t4g.micro
+
+Resources:
+  FilesBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-migration-dumps
+            Status: Enabled
+            Prefix: migration/
+            ExpirationInDays: 1
+
+  FilesBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref FilesBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource: [!GetAtt FilesBucket.Arn, !Sub '${FilesBucket.Arn}/*']
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
+  AppSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Flip API - HTTP from allowed range only, no SSH (use SSM)
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: !Ref HttpCidr
+
+  DbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Flip Postgres - only from the API instance
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          SourceSecurityGroupId: !Ref AppSecurityGroup
+
+  DbSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: Flip RDS master credentials
+      GenerateSecretString:
+        SecretStringTemplate: '{"username":"flip"}'
+        GenerateStringKey: password
+        PasswordLength: 32
+        ExcludePunctuation: true
+
+  Database:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      Engine: postgres
+      EngineVersion: '18.7'
+      DBInstanceClass: !Ref DbInstanceClass
+      AllocatedStorage: '20'
+      StorageType: gp3
+      StorageEncrypted: true
+      DBName: flip
+      MasterUsername: !Sub '{{resolve:secretsmanager:${DbSecret}:SecretString:username}}'
+      MasterUserPassword: !Sub '{{resolve:secretsmanager:${DbSecret}:SecretString:password}}'
+      PubliclyAccessible: false
+      MultiAZ: false
+      VPCSecurityGroups: [!GetAtt DbSecurityGroup.GroupId]
+      BackupRetentionPeriod: 1
+      DeletionProtection: true
+
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: flip-api
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject]
+                Resource: !Sub '${FilesBucket.Arn}/uploads/*'
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub '${FilesBucket.Arn}/deploy/*'
+              - Effect: Allow
+                Action: [s3:GetObject, s3:DeleteObject]
+                Resource: !Sub '${FilesBucket.Arn}/migration/*'
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt FilesBucket.Arn
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref DbSecret
+
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref InstanceRole]
+
+  ApiInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref Ami
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref InstanceProfile
+      CreditSpecification:
+        CPUCredits: standard
+      MetadataOptions:
+        HttpTokens: required
+      NetworkInterfaces:
+        - DeviceIndex: '0'
+          AssociatePublicIpAddress: true
+          SubnetId: !Ref SubnetId
+          GroupSet: [!GetAtt AppSecurityGroup.GroupId]
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeSize: 20
+            VolumeType: gp3
+            Encrypted: true
+      Tags:
+        - Key: Name
+          Value: flip-api
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euxo pipefail
+          fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+          echo '/swapfile none swap sw 0 0' >> /etc/fstab
+          dnf install -y nodejs22 nodejs22-npm postgresql17
+          alternatives --set node /usr/bin/node-22
+          useradd --system --create-home flip
+          mkdir -p /opt/flip /etc/flip
+          curl -fsSo /etc/flip/rds-ca.pem https://truststore.pki.rds.amazonaws.com/${AWS::Region}/${AWS::Region}-bundle.pem
+
+          # Builds the env file on the instance; secrets never leave it.
+          cat > /opt/flip/write-env.sh <<'EOF'
+          #!/bin/bash
+          set -euo pipefail
+          umask 077
+          secret=$(aws secretsmanager get-secret-value --region ${AWS::Region} --secret-id ${DbSecret} --query SecretString --output text)
+          user=$(node -pe 'JSON.parse(process.argv[1]).username' "$secret")
+          pass=$(node -pe 'JSON.parse(process.argv[1]).password' "$secret")
+          [ -f /etc/flip/jwt ] || openssl rand -hex 48 > /etc/flip/jwt
+          url="postgresql://$user:$pass@${Database.Endpoint.Address}:${Database.Endpoint.Port}/flip"
+          cat > /etc/flip/api.env <<VARS
+          NODE_ENV=production
+          PORT=80
+          AWS_REGION=${AWS::Region}
+          S3_BUCKET=${FilesBucket}
+          DB_CA_CERT=/etc/flip/rds-ca.pem
+          DATABASE_URL=$url
+          JWT_SECRET=$(cat /etc/flip/jwt)
+          VARS
+          EOF
+
+          cat > /opt/flip/deploy.sh <<'EOF'
+          #!/bin/bash
+          set -euo pipefail
+          rm -rf /opt/flip/next && mkdir -p /opt/flip/next
+          aws s3 cp --only-show-errors s3://${FilesBucket}/deploy/api.tgz /tmp/api.tgz
+          tar -xzf /tmp/api.tgz -C /opt/flip/next
+          chown -R flip:flip /opt/flip/next
+          runuser -u flip -- bash -c 'cd /opt/flip/next && npm ci --no-audit --no-fund'
+          /opt/flip/write-env.sh
+          rm -rf /opt/flip/previous
+          [ -d /opt/flip/app ] && mv /opt/flip/app /opt/flip/previous
+          mv /opt/flip/next /opt/flip/app
+          systemctl restart flip-api
+          EOF
+          chmod 700 /opt/flip/write-env.sh /opt/flip/deploy.sh
+
+          cat > /etc/systemd/system/flip-api.service <<'EOF'
+          [Unit]
+          Description=Flip API
+          After=network-online.target
+          Wants=network-online.target
+          [Service]
+          User=flip
+          WorkingDirectory=/opt/flip/app
+          EnvironmentFile=/etc/flip/api.env
+          ExecStart=/usr/bin/node dist/server.js
+          Restart=always
+          RestartSec=5
+          AmbientCapabilities=CAP_NET_BIND_SERVICE
+          NoNewPrivileges=true
+          [Install]
+          WantedBy=multi-user.target
+          EOF
+          chmod 644 /etc/flip/rds-ca.pem
+          systemctl daemon-reload
+          systemctl enable flip-api
+
+  ApiAddress:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      InstanceId: !Ref ApiInstance
+
+Outputs:
+  ApiUrl:
+    Value: !Sub 'http://${ApiAddress.PublicIp}'
+  InstanceId:
+    Value: !Ref ApiInstance
+  BucketName:
+    Value: !Ref FilesBucket
+  DatabaseEndpoint:
+    Value: !GetAtt Database.Endpoint.Address

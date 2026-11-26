@@ -1,11 +1,5 @@
-import path from 'path';
-import fs from 'fs';
-import { fileURLToPath } from 'url';
 import sharp from 'sharp';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const uploadDir = path.resolve(__dirname, '../../uploads');
+import { readUpload, saveFile } from './storage.js';
 
 export interface CropRect {
   x: number; // 0..1 normalized
@@ -22,30 +16,6 @@ export interface CropResult {
 }
 
 /**
- * Resolves a local or URL image into a readable local file path or buffer.
- */
-function resolveLocalPath(imagePathOrUrl: string): string | null {
-  // If it's a relative /uploads/... path
-  if (imagePathOrUrl.startsWith('/uploads/')) {
-    const rel = imagePathOrUrl.replace('/uploads/', '');
-    const full = path.join(uploadDir, rel);
-    if (fs.existsSync(full)) return full;
-  }
-
-  // If it's a direct filename inside uploads/flyers or uploads/products
-  const directPath = path.join(uploadDir, imagePathOrUrl);
-  if (fs.existsSync(directPath)) return directPath;
-
-  const inFlyers = path.join(uploadDir, 'flyers', path.basename(imagePathOrUrl));
-  if (fs.existsSync(inFlyers)) return inFlyers;
-
-  const inProducts = path.join(uploadDir, 'products', path.basename(imagePathOrUrl));
-  if (fs.existsSync(inProducts)) return inProducts;
-
-  return null;
-}
-
-/**
  * Crops a sub-region from a flyer image given 0..1 normalized coordinates,
  * and saves the cropped product snippet to /uploads/products/crop_...
  */
@@ -54,25 +24,19 @@ export async function cropFlyerArea(
   rect: CropRect,
   outputPrefix = 'crop'
 ): Promise<CropResult> {
-  const productsDir = path.join(uploadDir, 'products');
-  if (!fs.existsSync(productsDir)) {
-    fs.mkdirSync(productsDir, { recursive: true });
-  }
-
-  let input: Buffer | string;
-  const localFile = resolveLocalPath(imagePathOrUrl);
-
-  if (localFile) {
-    input = localFile;
-  } else if (imagePathOrUrl.startsWith('http://') || imagePathOrUrl.startsWith('https://')) {
+  let input: Buffer;
+  if (imagePathOrUrl.startsWith('http://') || imagePathOrUrl.startsWith('https://')) {
     const res = await fetch(imagePathOrUrl);
     if (!res.ok) {
       throw new Error(`Failed to fetch image from URL: ${res.statusText}`);
     }
-    const arrayBuf = await res.arrayBuffer();
-    input = Buffer.from(arrayBuf);
+    input = Buffer.from(await res.arrayBuffer());
   } else {
-    throw new Error(`Cannot resolve image location for: ${imagePathOrUrl}`);
+    const stored = await readUpload(imagePathOrUrl);
+    if (!stored) {
+      throw new Error(`Cannot resolve image location for: ${imagePathOrUrl}`);
+    }
+    input = stored;
   }
 
   const image = sharp(input);
@@ -88,15 +52,14 @@ export async function cropFlyerArea(
   const height = Math.max(10, Math.min(imgH - top, Math.round(rect.height * imgH)));
 
   const filename = `${outputPrefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.jpg`;
-  const targetPath = path.join(productsDir, filename);
-
-  await image
+  const output = await image
     .extract({ left, top, width, height })
     .jpeg({ quality: 90 })
-    .toFile(targetPath);
+    .toBuffer();
+  const url = await saveFile(`products/${filename}`, output);
 
   return {
-    url: `/uploads/products/${filename}`,
+    url,
     filename,
     pixelWidth: width,
     pixelHeight: height,

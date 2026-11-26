@@ -1,5 +1,8 @@
 import { Pool, neonConfig } from '@neondatabase/serverless';
-import { drizzle } from 'drizzle-orm/neon-serverless';
+import { drizzle as drizzleNeon, type NeonDatabase } from 'drizzle-orm/neon-serverless';
+import { drizzle as drizzlePg } from 'drizzle-orm/node-postgres';
+import pg from 'pg';
+import { isNeonUrl } from './driver.js';
 import * as schema from './schema.js';
 import * as dotenv from 'dotenv';
 import path from 'path';
@@ -26,14 +29,33 @@ for (const p of envPaths) {
   }
 }
 
-// Configure WebSocket for Node.js environments
-neonConfig.webSocketConstructor = ws;
-
 const connectionString = process.env.DATABASE_URL || '';
 
 if (!connectionString) {
   console.warn('⚠️ WARNING: DATABASE_URL is not set in environment.');
 }
 
-export const pool = new Pool({ connectionString });
-export const db = drizzle(pool, { schema });
+type Database = NeonDatabase<typeof schema>;
+
+// Neon needs its WebSocket driver; any other Postgres (e.g. AWS RDS) uses node-postgres.
+function connect(): { pool: Pool; db: Database } {
+  if (!connectionString || isNeonUrl(connectionString)) {
+    neonConfig.webSocketConstructor = ws;
+    const neonPool = new Pool({ connectionString });
+    return { pool: neonPool, db: drizzleNeon(neonPool, { schema }) };
+  }
+
+  const caPath = process.env.DB_CA_CERT;
+  const pgPool = new pg.Pool({
+    connectionString,
+    ssl: caPath ? { ca: fs.readFileSync(caPath, 'utf8') } : undefined,
+  });
+  pgPool.on('error', (err) => console.error('Idle Postgres client error:', err.message));
+  // Both drivers expose the same query API; the casts keep one public type.
+  return {
+    pool: pgPool as unknown as Pool,
+    db: drizzlePg(pgPool, { schema }) as unknown as Database,
+  };
+}
+
+export const { pool, db } = connect();

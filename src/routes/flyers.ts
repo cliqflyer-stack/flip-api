@@ -4,6 +4,8 @@ import { db } from '../db/index.js';
 import { flyers, flyerPages, hotspots, products } from '../db/schema.js';
 import { z } from 'zod';
 import { autoDetectFlyerProducts, DetectedItem } from '../services/ai-vision.js';
+import { requireAdmin } from '../services/auth.js';
+import { UPLOAD_RATE_LIMIT } from '../services/rate-limits.js';
 
 const flyerSchema = z.object({
   id: z.string().optional(),
@@ -127,7 +129,7 @@ export async function flyerRoutes(fastify: FastifyInstance) {
   });
 
   // Create flyer
-  fastify.post('/api/v1/flyers', async (req, reply) => {
+  fastify.post('/api/v1/flyers', { preParsing: requireAdmin }, async (req, reply) => {
     const parsed = flyerSchema.parse(req.body);
     const id = parsed.id || `flyer_${Date.now().toString(36)}`;
     const [inserted] = await db
@@ -148,7 +150,7 @@ export async function flyerRoutes(fastify: FastifyInstance) {
   });
 
   // Update flyer
-  fastify.put<{ Params: { id: string } }>('/api/v1/flyers/:id', async (req, reply) => {
+  fastify.put<{ Params: { id: string } }>('/api/v1/flyers/:id', { preParsing: requireAdmin }, async (req, reply) => {
     const parsed = flyerSchema.partial().parse(req.body);
     const [updated] = await db
       .update(flyers)
@@ -163,7 +165,7 @@ export async function flyerRoutes(fastify: FastifyInstance) {
   });
 
   // Delete flyer
-  fastify.delete<{ Params: { id: string } }>('/api/v1/flyers/:id', async (req, reply) => {
+  fastify.delete<{ Params: { id: string } }>('/api/v1/flyers/:id', { preParsing: requireAdmin }, async (req, reply) => {
     const [deleted] = await db.delete(flyers).where(eq(flyers.id, req.params.id)).returning();
     if (!deleted) {
       return reply.status(404).send({ error: 'Flyer not found' });
@@ -185,6 +187,7 @@ export async function flyerRoutes(fastify: FastifyInstance) {
   // Batch save hotspots for a flyer (from the Admin Konva Editor Canvas)
   fastify.post<{ Params: { id: string } }>(
     '/api/v1/flyers/:id/hotspots/batch',
+    { preParsing: requireAdmin },
     async (req, reply) => {
       const flyerId = req.params.id;
       const { hotspots: items } = batchHotspotsSchema.parse(req.body);
@@ -233,7 +236,7 @@ export async function flyerRoutes(fastify: FastifyInstance) {
   );
 
   // Auto-detect areas, prices, and products from a flyer using AI and OCR
-  fastify.post('/api/v1/flyers/auto-detect', async (req, reply) => {
+  fastify.post('/api/v1/flyers/auto-detect', { preParsing: requireAdmin, config: { rateLimit: UPLOAD_RATE_LIMIT } }, async (req, reply) => {
     try {
       const body = autoDetectSchema.parse(req.body);
 

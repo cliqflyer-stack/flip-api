@@ -9,6 +9,7 @@ import {
   DEFAULT_TERMS_URL,
 } from '../db/schema.js';
 import { z } from 'zod';
+import { requireAdmin } from '../services/auth.js';
 
 const categorySchema = z.object({
   id: z.string().optional(),
@@ -70,7 +71,7 @@ export async function merchantRoutes(fastify: FastifyInstance) {
   });
 
   // Create category
-  fastify.post('/api/v1/categories', async (req, reply) => {
+  fastify.post('/api/v1/categories', { preParsing: requireAdmin }, async (req, reply) => {
     const parsed = categorySchema.parse(req.body);
     const id =
       (parsed.id && parsed.id.trim()) ||
@@ -94,7 +95,7 @@ export async function merchantRoutes(fastify: FastifyInstance) {
   });
 
   // Update category
-  fastify.put<{ Params: { id: string } }>('/api/v1/categories/:id', async (req, reply) => {
+  fastify.put<{ Params: { id: string } }>('/api/v1/categories/:id', { preParsing: requireAdmin }, async (req, reply) => {
     const parsed = categorySchema.partial().parse(req.body);
     const [updated] = await db
       .update(categories)
@@ -113,7 +114,7 @@ export async function merchantRoutes(fastify: FastifyInstance) {
   });
 
   // Delete category
-  fastify.delete<{ Params: { id: string } }>('/api/v1/categories/:id', async (req, reply) => {
+  fastify.delete<{ Params: { id: string } }>('/api/v1/categories/:id', { preParsing: requireAdmin }, async (req, reply) => {
     // Safely detach merchants referencing this category
     await db
       .update(merchants)
@@ -162,7 +163,7 @@ export async function merchantRoutes(fastify: FastifyInstance) {
   });
 
   // Create merchant / franchise
-  fastify.post('/api/v1/merchants', async (req, reply) => {
+  fastify.post('/api/v1/merchants', { preParsing: requireAdmin }, async (req, reply) => {
     const parsed = merchantSchema.parse(req.body);
     const id = parsed.id || `merch_${Date.now().toString(36)}`;
     const slug =
@@ -197,7 +198,7 @@ export async function merchantRoutes(fastify: FastifyInstance) {
   });
 
   // Update merchant / franchise
-  fastify.put<{ Params: { id: string } }>('/api/v1/merchants/:id', async (req, reply) => {
+  fastify.put<{ Params: { id: string } }>('/api/v1/merchants/:id', { preParsing: requireAdmin }, async (req, reply) => {
     const parsed = merchantSchema.partial().parse(req.body);
     const updateData: Record<string, unknown> = {
       ...parsed,
@@ -233,7 +234,7 @@ export async function merchantRoutes(fastify: FastifyInstance) {
   });
 
   // Delete merchant / franchise
-  fastify.delete<{ Params: { id: string } }>('/api/v1/merchants/:id', async (req, reply) => {
+  fastify.delete<{ Params: { id: string } }>('/api/v1/merchants/:id', { preParsing: requireAdmin }, async (req, reply) => {
     const [deleted] = await db
       .delete(merchants)
       .where(eq(merchants.id, req.params.id))
@@ -265,7 +266,7 @@ export async function merchantRoutes(fastify: FastifyInstance) {
   );
 
   // Create store location
-  fastify.post('/api/v1/store-locations', async (req, reply) => {
+  fastify.post('/api/v1/store-locations', { preParsing: requireAdmin }, async (req, reply) => {
     const parsed = storeLocationSchema.parse(req.body);
     const id = parsed.id || `loc_${Date.now().toString(36)}`;
     const [inserted] = await db
@@ -276,7 +277,7 @@ export async function merchantRoutes(fastify: FastifyInstance) {
   });
 
   // Update store location
-  fastify.put<{ Params: { id: string } }>('/api/v1/store-locations/:id', async (req, reply) => {
+  fastify.put<{ Params: { id: string } }>('/api/v1/store-locations/:id', { preParsing: requireAdmin }, async (req, reply) => {
     const parsed = storeLocationSchema.partial().parse(req.body);
     const [updated] = await db
       .update(storeLocations)
@@ -291,7 +292,7 @@ export async function merchantRoutes(fastify: FastifyInstance) {
   });
 
   // Delete store location
-  fastify.delete<{ Params: { id: string } }>('/api/v1/store-locations/:id', async (req, reply) => {
+  fastify.delete<{ Params: { id: string } }>('/api/v1/store-locations/:id', { preParsing: requireAdmin }, async (req, reply) => {
     const [deleted] = await db
       .delete(storeLocations)
       .where(eq(storeLocations.id, req.params.id))

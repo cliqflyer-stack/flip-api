@@ -18,3 +18,9 @@ services:
         sync: false
       - key: CORS_ORIGIN
         value: "*"
+      # Set a new random value in the dashboard before deploying; the API will not start without it.
+      - key: JWT_SECRET
+        sync: false
+      # Proxy hops in front of the API; confirm that logged client addresses look right.
+      - key: TRUST_PROXY
+        value: "1"

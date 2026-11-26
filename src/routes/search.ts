@@ -2,6 +2,7 @@ import { FastifyInstance } from 'fastify';
 import { ilike, or, and, eq, desc } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { products, hotspots, flyers, merchants, storeLocations } from '../db/schema.js';
+import { SEARCH_RATE_LIMIT } from '../services/rate-limits.js';
 
 export interface DealSearchResult {
   id: string; // product id or hotspot id
@@ -42,7 +43,7 @@ export async function searchRoutes(fastify: FastifyInstance) {
       storeLocationId?: string;
       limit?: string;
     };
-  }>('/api/v1/search/deals', async (req, reply) => {
+  }>('/api/v1/search/deals', { config: { rateLimit: SEARCH_RATE_LIMIT } }, async (req, reply) => {
     const { q = '', merchantId, storeLocationId, limit = '30' } = req.query;
     const searchLimit = Math.min(60, Math.max(1, parseInt(limit, 10) || 30));
     const query = q.trim();

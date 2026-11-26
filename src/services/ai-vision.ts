@@ -1,13 +1,8 @@
 import path from 'path';
-import fs from 'fs';
-import { fileURLToPath } from 'url';
 import sharp from 'sharp';
 import { createWorker, type Worker as TesseractWorker } from 'tesseract.js';
 import { cropFlyerArea, CropRect } from './image-crop.js';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const uploadDir = path.resolve(__dirname, '../../uploads');
+import { contentTypeFor, readUpload } from './storage.js';
 
 export interface DetectedItem {
   tempId: string;
@@ -48,24 +43,13 @@ async function getImageBuffer(imagePathOrUrl: string): Promise<{ buffer: Buffer;
     fileBuffer = Buffer.from(arrayBuf);
     mimeType = res.headers.get('content-type') || 'image/jpeg';
   } else {
-    let resolved = imagePathOrUrl;
-    if (imagePathOrUrl.startsWith('/uploads/')) {
-      resolved = path.join(uploadDir, imagePathOrUrl.replace('/uploads/', ''));
-    } else if (!fs.existsSync(resolved)) {
-      const p1 = path.join(uploadDir, 'flyers', path.basename(imagePathOrUrl));
-      if (fs.existsSync(p1)) resolved = p1;
-      else {
-        const p2 = path.join(uploadDir, path.basename(imagePathOrUrl));
-        if (fs.existsSync(p2)) resolved = p2;
-      }
-    }
-    if (!fs.existsSync(resolved)) {
+    const stored = await readUpload(imagePathOrUrl);
+    if (!stored) {
       throw new Error(`Flyer image file not found: ${imagePathOrUrl}`);
     }
-    fileBuffer = fs.readFileSync(resolved);
-    const ext = path.extname(resolved).toLowerCase();
-    if (ext === '.png') mimeType = 'image/png';
-    else if (ext === '.webp') mimeType = 'image/webp';
+    fileBuffer = stored;
+    mimeType = contentTypeFor(imagePathOrUrl);
+    if (!mimeType.startsWith('image/')) mimeType = 'image/jpeg';
   }
 
   return { buffer: fileBuffer, mimeType };

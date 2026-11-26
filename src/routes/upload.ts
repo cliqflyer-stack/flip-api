@@ -1,12 +1,13 @@
 import { FastifyInstance } from 'fastify';
-import fs from 'fs';
 import path from 'path';
-import { pipeline } from 'stream/promises';
 import { z } from 'zod';
 import { eq } from 'drizzle-orm';
 import { cropFlyerArea } from '../services/image-crop.js';
 import { db } from '../db/index.js';
 import { products } from '../db/schema.js';
+import { saveFile } from '../services/storage.js';
+import { requireAdmin } from '../services/auth.js';
+import { UPLOAD_RATE_LIMIT } from '../services/rate-limits.js';
 
 const cropSchema = z.object({
   imageUrl: z.string().min(1),
@@ -18,24 +19,16 @@ const cropSchema = z.object({
 });
 
 export async function uploadRoutes(fastify: FastifyInstance) {
-  fastify.post('/api/v1/upload', async (req, reply) => {
+  fastify.post('/api/v1/upload', { preParsing: requireAdmin, config: { rateLimit: UPLOAD_RATE_LIMIT } }, async (req, reply) => {
     const data = await req.file();
     if (!data) {
       return reply.status(400).send({ error: 'No file provided' });
     }
 
-    const uploadDir = path.resolve(process.env.UPLOAD_DIR || './uploads');
-    if (!fs.existsSync(uploadDir)) {
-      fs.mkdirSync(uploadDir, { recursive: true });
-    }
-
     const ext = path.extname(data.filename) || '.jpg';
     const safeName = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}${ext}`;
-    const targetPath = path.join(uploadDir, safeName);
+    const publicUrl = await saveFile(safeName, await data.toBuffer());
 
-    await pipeline(data.file, fs.createWriteStream(targetPath));
-
-    const publicUrl = `/uploads/${safeName}`;
     return reply.status(201).send({
       success: true,
       filename: safeName,
@@ -44,7 +37,7 @@ export async function uploadRoutes(fastify: FastifyInstance) {
   });
 
   // Crop any region from a flyer banner to create a product image
-  fastify.post('/api/v1/upload/crop', async (req, reply) => {
+  fastify.post('/api/v1/upload/crop', { preParsing: requireAdmin, config: { rateLimit: UPLOAD_RATE_LIMIT } }, async (req, reply) => {
     try {
       const parsed = cropSchema.parse(req.body);
       const cropResult = await cropFlyerArea(parsed.imageUrl, {
