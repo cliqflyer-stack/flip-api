@@ -1,6 +1,7 @@
 import * as dotenv from 'dotenv';
 
 import { buildApp } from './app.js';
+import { extractionWorker } from './services/extraction/worker.js';
 
 dotenv.config();
 
@@ -11,12 +12,25 @@ async function start() {
     },
   });
 
+  // Render and systemd stop the process with SIGTERM. An interrupted job is retried once
+  // its lease expires.
+  for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+    process.once(signal, () => {
+      const forced = setTimeout(() => process.exit(0), 10_000);
+      forced.unref();
+      Promise.all([extractionWorker.stop(), fastify.close()])
+        .catch((err) => fastify.log.error(err))
+        .finally(() => process.exit(0));
+    });
+  }
+
   const port = Number(process.env.PORT) || 3001;
   const host = '0.0.0.0';
 
   try {
     await fastify.listen({ port, host });
     console.log(`🚀 Flip API Server listening on http://${host}:${port}`);
+    extractionWorker.start(fastify.log);
   } catch (err) {
     fastify.log.error(err);
     process.exit(1);

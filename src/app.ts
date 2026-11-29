@@ -7,6 +7,7 @@ import rateLimit from '@fastify/rate-limit';
 import { healthRoutes } from './routes/health.js';
 import { merchantRoutes } from './routes/merchants.js';
 import { flyerRoutes } from './routes/flyers.js';
+import { extractionRoutes } from './routes/flyer-extractions.js';
 import { productRoutes } from './routes/products.js';
 import { dealRoutes } from './routes/deals.js';
 import { statsRoutes } from './routes/stats.js';
@@ -86,6 +87,7 @@ export async function buildApp(options: AppOptions = {}): Promise<FastifyInstanc
   await fastify.register(healthRoutes);
   await fastify.register(merchantRoutes);
   await fastify.register(flyerRoutes);
+  await fastify.register(extractionRoutes);
   await fastify.register(productRoutes);
   await fastify.register(dealRoutes);
   await fastify.register(statsRoutes);

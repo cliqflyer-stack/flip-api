@@ -3,6 +3,7 @@ import path from 'path';
 import { z } from 'zod';
 import { eq } from 'drizzle-orm';
 import { cropFlyerArea } from '../services/image-crop.js';
+import { ExtractionError } from '../services/extraction/errors.js';
 import { db } from '../db/index.js';
 import { products } from '../db/schema.js';
 import { saveFile } from '../services/storage.js';
@@ -64,7 +65,7 @@ export async function uploadRoutes(fastify: FastifyInstance) {
       });
     } catch (err: any) {
       fastify.log.error(err);
-      return reply.status(400).send({ error: err.message || 'Crop failed' });
+      return reply.status(400).send({ error: err instanceof ExtractionError ? err.message : 'Crop failed' });
     }
   });
 }

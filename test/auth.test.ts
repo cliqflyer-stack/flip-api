@@ -24,14 +24,16 @@ vi.mock('../src/db/index.js', () => {
     };
     return chain;
   };
+  const lock = { from: () => lock, where: () => lock, for: async () => [] };
   return {
     db: {
+      transaction: async (run: (tx: unknown) => unknown) => run({ select: () => lock, insert: write, delete: write }),
       insert: write,
       update: write,
       delete: write,
       query: {
         users: { findFirst: async () => state.user },
-        flyers: { findFirst: async () => ({ id: 'flyer_1' }) },
+        flyers: { findFirst: async () => ({ id: 'flyer_1', flyerImageUrl: '/uploads/a.png' }) },
         hotspots: { findMany: async () => [] },
         products: { findMany: async () => [] },
       },
@@ -41,7 +43,12 @@ vi.mock('../src/db/index.js', () => {
 vi.mock('../src/services/image-crop.js', () => ({
   cropFlyerArea: async () => ({ url: '/uploads/c.jpg', filename: 'c.jpg', pixelWidth: 1, pixelHeight: 1 }),
 }));
-vi.mock('../src/services/ai-vision.js', () => ({ autoDetectFlyerProducts: async () => [] }));
+vi.mock('../src/services/extraction/jobs.js', () => ({
+  enqueueJob: async () => ({ job: { id: 'ex_1' }, created: true }),
+  getJob: async () => ({ id: 'ex_1' }),
+  getLatestJob: async () => undefined,
+}));
+vi.mock('../src/services/extraction/apply.js', () => ({ applyExtraction: async () => ({ applied: 1, skipped: 0 }) }));
 
 import { buildApp } from '../src/app.js';
 import { signToken } from '../src/services/auth.js';
@@ -78,7 +85,10 @@ const protectedRoutes: [method: 'POST' | 'PUT' | 'DELETE', route: string, status
   ['PUT', '/api/v1/flyers/:id', 200, { title: 'Weekly' }],
   ['DELETE', '/api/v1/flyers/:id', 200],
   ['POST', '/api/v1/flyers/:id/hotspots/batch', 200, { hotspots: [] }],
-  ['POST', '/api/v1/flyers/auto-detect', 200, { flyerImageUrl: '/uploads/a.png' }],
+  ['POST', '/api/v1/flyers/:id/extractions', 202, {}],
+  ['POST', '/api/v1/flyer-extractions/:id/apply', 200, {
+    items: [{ itemId: 'i1', name: 'Apples', offerPrice: 2, box: { x: 0, y: 0, width: 0.5, height: 0.5 } }],
+  }],
   ['POST', '/api/v1/products', 201, product],
   ['PUT', '/api/v1/products/:id', 200, { name: 'Apples' }],
   ['DELETE', '/api/v1/products/:id', 200],
@@ -229,7 +239,7 @@ describe('rate limits', () => {
     ['register', 10, { method: 'POST', url: '/api/v1/auth/register', payload: {} }],
     ['upload', 60, { method: 'POST', url: '/api/v1/upload' }],
     ['crop', 60, { method: 'POST', url: '/api/v1/upload/crop' }],
-    ['auto-detect', 60, { method: 'POST', url: '/api/v1/flyers/auto-detect' }],
+    ['extraction', 60, { method: 'POST', url: '/api/v1/flyers/f1/extractions' }],
     ['search', 60, { method: 'GET', url: '/api/v1/search/deals' }],
   ] as const)('limits %s to %i requests a minute', async (_name, max, options) => {
     app = await buildApp();

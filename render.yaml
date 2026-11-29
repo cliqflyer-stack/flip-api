@@ -21,6 +21,9 @@ services:
       # Set a new random value in the dashboard before deploying; the API will not start without it.
       - key: JWT_SECRET
         sync: false
+      # Flyer reading: AWS keys for Textract and/or a Gemini key for the AI fallback.
+      - key: GEMINI_API_KEY
+        sync: false
       # Proxy hops in front of the API; confirm that logged client addresses look right.
       - key: TRUST_PROXY
         value: "1"
