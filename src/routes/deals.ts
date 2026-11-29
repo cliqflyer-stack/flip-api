@@ -3,6 +3,7 @@ import { eq, desc, and } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { deals } from '../db/schema.js';
 import { z } from 'zod';
+import { requireAdmin } from '../services/auth.js';
 
 const dealSchema = z.object({
   id: z.string().optional(),
@@ -46,7 +47,7 @@ export async function dealRoutes(fastify: FastifyInstance) {
   );
 
   // Create deal
-  fastify.post('/api/v1/deals', async (req, reply) => {
+  fastify.post('/api/v1/deals', { preParsing: requireAdmin }, async (req, reply) => {
     const parsed = dealSchema.parse(req.body);
     const id = parsed.id || `deal_${Date.now().toString(36)}`;
     const [inserted] = await db

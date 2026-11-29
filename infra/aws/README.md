@@ -1,0 +1,89 @@
+# Flip API on AWS (starter)
+
+Stack `flip-starter`, region `us-east-2`, CLI profile `thesnatchupp` (this account's
+policy blocks `us-east-1` and Textract). Render + Neon keep running separately.
+
+| Piece | What |
+| --- | --- |
+| API | EC2 `t4g.micro`, Node 22, systemd unit `flip-api`, port 80, no SSH (use SSM) |
+| Database | RDS Postgres 18.6 `db.t4g.micro`, private, 1-day backups, deletion protection |
+| Files | Private S3 bucket, `uploads/` prefix, served by the API at `/uploads/*` |
+| Secrets | DB password in Secrets Manager; `JWT_SECRET` generated on the instance (`/etc/flip/jwt`) |
+
+## Deploy code
+```bash
+AWS_PROFILE=thesnatchupp ./infra/aws/deploy.sh
+```
+
+## Deploy from GitHub Actions (off by default)
+`.github/workflows/ci.yml` runs `deploy.sh` after tests pass on `main`, once enabled. It uses
+short-lived OIDC credentials, so no AWS keys are stored in GitHub.
+
+1. Create the role. Pass `OidcProviderArn=<arn>` if the account already has the GitHub provider.
+   ```bash
+   aws cloudformation deploy --profile thesnatchupp --region us-east-2 --stack-name flip-github-deploy \
+     --template-file infra/aws/github-deploy-role.yaml --capabilities CAPABILITY_IAM \
+     --parameter-overrides BucketName=<BucketName> InstanceId=<InstanceId>
+   ```
+2. In GitHub, create the environment `aws-production` and limit its deployment branches to `main`.
+3. Add the environment secret `AWS_DEPLOY_ROLE_ARN` (the stack's `RoleArn` output).
+4. Add the repository variable `AWS_DEPLOY_ENABLED` = `true`.
+
+The role can run shell commands as root on the API instance, so whoever can merge to `main`
+controls that server. Protect `main` before enabling this.
+
+## Flyer parsing (Textract, with optional AI fallback)
+Admins upload a flyer; the API queues a job in `flyer_extraction_jobs`, reads the image with
+Textract `DetectDocumentText` and parses prices with rules in `src/services/extraction/` (no AI
+model). Auto-apply only writes high-confidence deals, and only to a flyer with no hotspots.
+
+| Setting | Meaning |
+| --- | --- |
+| `TEXTRACT_REGION` | Defaults to `AWS_REGION`, then `us-east-1` |
+| `TEXTRACT_DAILY_PAGE_LIMIT` | Billed pages allowed per 24 hours (default 300) |
+
+A normal flyer is one page; a long one is several overlapping tiles, each a page. Unchanged
+images are not billed again. Check current Textract pricing before raising the limit.
+
+**Without Textract**, set `GEMINI_API_KEY` and the API reads flyers with Gemini instead
+(`GEMINI_MODEL`, default `gemini-3.5-flash-lite`). `FLYER_READER=ai` skips Textract entirely.
+AI-read deals wait for review unless `FLYER_AI_AUTO_APPLY=true`. Flyer images are sent to Google;
+its free tier may use them to improve its products, the paid tier does not. On the EC2 stack, add
+the key to `/etc/flip/api.env` through `write-env.sh`, never to the template or the repository.
+
+**Textract needs account access.** On 2026-11-29 the `thesnatchupp` account refused a Textract
+call with an explicit deny in an organisation service control policy, so flyers are only read
+once `GEMINI_API_KEY` is set.
+
+Before deploying this version:
+1. Apply `drizzle/0003_flyer_extraction_jobs.sql` to the database (`deploy.sh` does not run
+   migrations): `npx tsx scripts/apply-migration.ts drizzle/0003_flyer_extraction_jobs.sql`
+2. Grant `textract:DetectDocumentText`. The instance role in `template.yaml` has it after a stack
+   update (read the change set first, see below). Hosts outside AWS, such as Render, need
+   `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` for an IAM user limited to that action.
+3. Deploy the API before the admin: `POST /api/v1/flyers/auto-detect` is gone.
+
+## Logs and shell
+```bash
+aws ssm start-session --profile thesnatchupp --region us-east-2 --target <InstanceId>
+sudo journalctl -u flip-api -f
+```
+(`start-session` needs the Session Manager plugin installed locally.)
+
+## Change who can reach the API
+Port 80 is limited to one CIDR. If your IP changes:
+```bash
+aws cloudformation deploy --profile thesnatchupp --region us-east-2 --stack-name flip-starter \
+  --template-file infra/aws/template.yaml --capabilities CAPABILITY_IAM \
+  --parameter-overrides HttpCidr=<your-ip>/32
+```
+Review the change set before updating: a newer Amazon Linux AMI in the parameter would replace the instance.
+
+## Before opening to the public
+- Add HTTPS (CloudFront or a domain with a certificate); the admin on Vercel cannot call plain HTTP.
+- Set `CORS_ALLOWLIST` (add it to `write-env.sh`) to the admin and app origins.
+
+## Known limits
+- A replaced instance gets a new `JWT_SECRET` (users sign in again) and needs a redeploy.
+- The API connects as the RDS master user.
+- The data was copied once from Neon; the two databases are not kept in sync.

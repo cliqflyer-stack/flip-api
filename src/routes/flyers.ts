@@ -1,9 +1,9 @@
 import { FastifyInstance } from 'fastify';
 import { eq, desc, and, or, isNull, gt } from 'drizzle-orm';
 import { db } from '../db/index.js';
-import { flyers, flyerPages, hotspots, products } from '../db/schema.js';
+import { flyers, flyerPages, hotspots } from '../db/schema.js';
 import { z } from 'zod';
-import { autoDetectFlyerProducts, DetectedItem } from '../services/ai-vision.js';
+import { requireAdmin } from '../services/auth.js';
 
 const flyerSchema = z.object({
   id: z.string().optional(),
@@ -36,31 +36,6 @@ const hotspotItemSchema = z.object({
 const batchHotspotsSchema = z.object({
   hotspots: z.array(hotspotItemSchema),
 });
-
-const autoDetectSchema = z.object({
-  flyerId: z.string().optional(),
-  flyerImageUrl: z.string().optional(),
-  merchantId: z.string().optional(),
-  useAi: z.boolean().default(true),
-  apiKey: z.string().optional(),
-  createMissingProducts: z.boolean().default(true),
-  applyImmediately: z.boolean().default(false),
-});
-
-/**
- * Basic string similarity metric (token overlap)
- */
-function calculateSimilarity(str1: string, str2: string): number {
-  const s1 = str1.toLowerCase().replace(/[^a-z0-9 ]/g, '').split(/\s+/).filter(Boolean);
-  const s2 = str2.toLowerCase().replace(/[^a-z0-9 ]/g, '').split(/\s+/).filter(Boolean);
-  if (s1.length === 0 || s2.length === 0) return 0;
-
-  let common = 0;
-  for (const w1 of s1) {
-    if (s2.includes(w1)) common++;
-  }
-  return (2 * common) / (s1.length + s2.length);
-}
 
 export async function flyerRoutes(fastify: FastifyInstance) {
   // List all flyers
@@ -127,7 +102,7 @@ export async function flyerRoutes(fastify: FastifyInstance) {
   });
 
   // Create flyer
-  fastify.post('/api/v1/flyers', async (req, reply) => {
+  fastify.post('/api/v1/flyers', { preParsing: requireAdmin }, async (req, reply) => {
     const parsed = flyerSchema.parse(req.body);
     const id = parsed.id || `flyer_${Date.now().toString(36)}`;
     const [inserted] = await db
@@ -148,7 +123,7 @@ export async function flyerRoutes(fastify: FastifyInstance) {
   });
 
   // Update flyer
-  fastify.put<{ Params: { id: string } }>('/api/v1/flyers/:id', async (req, reply) => {
+  fastify.put<{ Params: { id: string } }>('/api/v1/flyers/:id', { preParsing: requireAdmin }, async (req, reply) => {
     const parsed = flyerSchema.partial().parse(req.body);
     const [updated] = await db
       .update(flyers)
@@ -163,7 +138,7 @@ export async function flyerRoutes(fastify: FastifyInstance) {
   });
 
   // Delete flyer
-  fastify.delete<{ Params: { id: string } }>('/api/v1/flyers/:id', async (req, reply) => {
+  fastify.delete<{ Params: { id: string } }>('/api/v1/flyers/:id', { preParsing: requireAdmin }, async (req, reply) => {
     const [deleted] = await db.delete(flyers).where(eq(flyers.id, req.params.id)).returning();
     if (!deleted) {
       return reply.status(404).send({ error: 'Flyer not found' });
@@ -185,6 +160,7 @@ export async function flyerRoutes(fastify: FastifyInstance) {
   // Batch save hotspots for a flyer (from the Admin Konva Editor Canvas)
   fastify.post<{ Params: { id: string } }>(
     '/api/v1/flyers/:id/hotspots/batch',
+    { preParsing: requireAdmin },
     async (req, reply) => {
       const flyerId = req.params.id;
       const { hotspots: items } = batchHotspotsSchema.parse(req.body);
@@ -197,14 +173,6 @@ export async function flyerRoutes(fastify: FastifyInstance) {
         return reply.status(404).send({ error: 'Flyer not found' });
       }
 
-      // First delete existing hotspots for this flyer
-      await db.delete(hotspots).where(eq(hotspots.flyerId, flyerId));
-
-      if (items.length === 0) {
-        return reply.send({ success: true, count: 0, hotspots: [] });
-      }
-
-      // Insert new batch of hotspots
       const newHotspots = items.map((item) => ({
         id: item.id || `hs_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
         flyerId,
@@ -218,9 +186,14 @@ export async function flyerRoutes(fastify: FastifyInstance) {
         priceOverride: item.priceOverride || null,
       }));
 
-      const inserted = await db.insert(hotspots).values(newHotspots).returning();
+      // Replace atomically: a failed insert must not leave the flyer without hotspots.
+      await db.transaction(async (tx) => {
+        // Serialises with extraction apply on the same flyer.
+        await tx.select({ id: flyers.id }).from(flyers).where(eq(flyers.id, flyerId)).for('update');
+        await tx.delete(hotspots).where(eq(hotspots.flyerId, flyerId));
+        if (newHotspots.length > 0) await tx.insert(hotspots).values(newHotspots);
+      });
 
-      // Return inserted hotspots with their product details
       const result = await db.query.hotspots.findMany({
         where: eq(hotspots.flyerId, flyerId),
         with: {
@@ -228,126 +201,7 @@ export async function flyerRoutes(fastify: FastifyInstance) {
         },
       });
 
-      return reply.send({ success: true, count: inserted.length, hotspots: result });
+      return reply.send({ success: true, count: newHotspots.length, hotspots: result });
     }
   );
-
-  // Auto-detect areas, prices, and products from a flyer using AI and OCR
-  fastify.post('/api/v1/flyers/auto-detect', async (req, reply) => {
-    try {
-      const body = autoDetectSchema.parse(req.body);
-
-      let targetImageUrl = body.flyerImageUrl;
-      let targetMerchantId = body.merchantId;
-
-      if (body.flyerId) {
-        const existingFlyer = await db.query.flyers.findFirst({
-          where: eq(flyers.id, body.flyerId),
-        });
-        if (existingFlyer) {
-          targetImageUrl = targetImageUrl || existingFlyer.flyerImageUrl;
-          targetMerchantId = targetMerchantId || existingFlyer.merchantId;
-        }
-      }
-
-      if (!targetImageUrl) {
-        return reply.status(400).send({ error: 'Missing flyerImageUrl or flyerId' });
-      }
-
-      // 1. Run AI/OCR auto-detection & automatic thumbnail cropping
-      const detectedItems = await autoDetectFlyerProducts({
-        imagePathOrUrl: targetImageUrl,
-        merchantId: targetMerchantId,
-        useAi: body.useAi,
-        apiKey: body.apiKey,
-        cropThumbnails: true,
-      });
-
-      // 2. Products are scoped per flyer: only match against this flyer's products
-      const existingProducts = body.flyerId
-        ? await db.query.products.findMany({ where: eq(products.flyerId, body.flyerId) })
-        : [];
-
-      const processedItems = [];
-      const newHotspotsToInsert = [];
-
-      for (const item of detectedItems) {
-        let bestMatch = null;
-        let highestSim = 0;
-
-        for (const ep of existingProducts) {
-          const sim = calculateSimilarity(item.name, ep.name);
-          if (sim > highestSim && sim >= 0.45) {
-            highestSim = sim;
-            bestMatch = ep;
-          }
-        }
-
-        let assignedProductId = bestMatch?.id;
-
-        // If no match and createMissingProducts is true, automatically create product
-        if (!assignedProductId && body.createMissingProducts) {
-          const newProdId = `prod_auto_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-          const [created] = await db
-            .insert(products)
-            .values({
-              id: newProdId,
-              merchantId: targetMerchantId || null,
-              name: item.name,
-              brand: item.brand || '',
-              description: item.description || `Auto-detected from flyer`,
-              regularPrice: String(item.regularPrice || (item.offerPrice * 1.25)),
-              offerPrice: String(item.offerPrice),
-              unit: item.unit || 'each',
-              category: item.category || 'General',
-              imageUrl: item.croppedImageUrl || targetImageUrl,
-              flyerId: body.flyerId || null,
-              options: [],
-            })
-            .returning();
-
-          assignedProductId = created.id;
-          bestMatch = created;
-          item.isNew = true;
-        }
-
-        item.matchedProductId = assignedProductId || null;
-
-        processedItems.push({
-          ...item,
-          product: bestMatch,
-        });
-
-        if (assignedProductId && body.flyerId) {
-          newHotspotsToInsert.push({
-            id: `hs_auto_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
-            flyerId: body.flyerId || '',
-            productId: assignedProductId,
-            x: item.box.x,
-            y: item.box.y,
-            width: item.box.width,
-            height: item.box.height,
-            titleOverride: item.name,
-            priceOverride: item.offerPrice ? String(item.offerPrice) : null,
-          });
-        }
-      }
-
-      // If applyImmediately and flyerId provided, automatically save hotspots to DB
-      if (body.applyImmediately && body.flyerId && newHotspotsToInsert.length > 0) {
-        await db.delete(hotspots).where(eq(hotspots.flyerId, body.flyerId));
-        await db.insert(hotspots).values(newHotspotsToInsert);
-      }
-
-      return reply.send({
-        success: true,
-        count: processedItems.length,
-        items: processedItems,
-        applied: body.applyImmediately && Boolean(body.flyerId),
-      });
-    } catch (err: any) {
-      fastify.log.error(err);
-      return reply.status(500).send({ error: err.message || 'Auto-detection failed' });
-    }
-  });
 }

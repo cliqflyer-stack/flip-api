@@ -8,8 +8,12 @@ import {
   boolean,
   uuid,
   jsonb,
+  index,
+  uniqueIndex,
 } from 'drizzle-orm/pg-core';
-import { relations } from 'drizzle-orm';
+import { relations, sql } from 'drizzle-orm';
+import type { AiDeal } from '../services/extraction/ai.js';
+import type { ExtractedItem, OcrLine } from '../services/extraction/types.js';
 
 /** Static default legal URLs applied to every franchise (existing and new). */
 export const DEFAULT_PRIVACY_POLICY_URL = 'https://flip.app/privacy';
@@ -133,6 +137,45 @@ export const hotspots = pgTable('hotspots', {
   priceOverride: numeric('price_override', { precision: 10, scale: 2 }),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });
+
+export type ExtractionStatus = 'queued' | 'processing' | 'ready' | 'applied' | 'failed';
+
+/** Background flyer-parsing jobs. Also the OCR cache, so an unchanged image is billed once. */
+export const flyerExtractionJobs = pgTable(
+  'flyer_extraction_jobs',
+  {
+    id: text('id').primaryKey(),
+    flyerId: text('flyer_id')
+      .notNull()
+      .references(() => flyers.id, { onDelete: 'cascade' }),
+    status: text('status').$type<ExtractionStatus>().default('queued').notNull(),
+    autoApply: boolean('auto_apply').default(false).notNull(),
+    imageUrl: text('image_url').notNull(),
+    imageHash: text('image_hash'),
+    attempts: integer('attempts').default(0).notNull(),
+    availableAt: timestamp('available_at', { withTimezone: true }).defaultNow().notNull(),
+    lockedUntil: timestamp('locked_until', { withTimezone: true }),
+    pagesBilled: integer('pages_billed').default(0).notNull(),
+    parserVersion: integer('parser_version'),
+    ocrLines: jsonb('ocr_lines').$type<OcrLine[]>(),
+    /** Set when AI read the flyer: model and prompt version, with its validated reply. */
+    aiEngine: text('ai_engine'),
+    aiDeals: jsonb('ai_deals').$type<AiDeal[]>(),
+    items: jsonb('items').$type<ExtractedItem[]>().default([]).notNull(),
+    errorCode: text('error_code'),
+    errorMessage: text('error_message'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index('flyer_extraction_jobs_flyer_idx').on(t.flyerId, t.createdAt),
+    index('flyer_extraction_jobs_status_idx').on(t.status, t.availableAt),
+    index('flyer_extraction_jobs_hash_idx').on(t.imageHash),
+    uniqueIndex('flyer_extraction_jobs_active_idx')
+      .on(t.flyerId)
+      .where(sql`${t.status} in ('queued', 'processing')`),
+  ],
+);
 
 export const deals = pgTable('deals', {
   id: text('id').primaryKey(),

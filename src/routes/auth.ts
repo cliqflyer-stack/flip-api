@@ -1,12 +1,11 @@
 import { FastifyInstance } from 'fastify';
 import { eq } from 'drizzle-orm';
 import bcrypt from 'bcryptjs';
-import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { users } from '../db/schema.js';
-
-const JWT_SECRET = process.env.JWT_SECRET || 'flip-production-super-secret-key-2026';
+import { readBearerToken, signToken } from '../services/auth.js';
+import { AUTH_RATE_LIMIT } from '../services/rate-limits.js';
 
 const registerSchema = z.object({
   email: z.string().email(),
@@ -23,7 +22,7 @@ const loginSchema = z.object({
 
 export async function authRoutes(fastify: FastifyInstance) {
   // Mobile / Web User Registration
-  fastify.post('/api/v1/auth/register', async (req, reply) => {
+  fastify.post('/api/v1/auth/register', { config: { rateLimit: AUTH_RATE_LIMIT } }, async (req, reply) => {
     const parseResult = registerSchema.safeParse(req.body);
     if (!parseResult.success) {
       return reply.status(400).send({
@@ -65,11 +64,7 @@ export async function authRoutes(fastify: FastifyInstance) {
       .returning();
 
     // Sign JWT token
-    const token = jwt.sign(
-      { id: newUser.id, email: newUser.email, role: newUser.role },
-      JWT_SECRET,
-      { expiresIn: '30d' }
-    );
+    const token = signToken({ id: newUser.id, email: newUser.email, role: newUser.role });
 
     return reply.status(201).send({
       success: true,
@@ -86,7 +81,7 @@ export async function authRoutes(fastify: FastifyInstance) {
   });
 
   // Login (supports both Admin and Shopper mobile logins)
-  fastify.post('/api/v1/auth/login', async (req, reply) => {
+  fastify.post('/api/v1/auth/login', { config: { rateLimit: AUTH_RATE_LIMIT } }, async (req, reply) => {
     const parseResult = loginSchema.safeParse(req.body);
     if (!parseResult.success) {
       return reply.status(400).send({
@@ -130,11 +125,7 @@ export async function authRoutes(fastify: FastifyInstance) {
     }
 
     // Sign JWT token
-    const token = jwt.sign(
-      { id: user.id, email: user.email, role: user.role },
-      JWT_SECRET,
-      { expiresIn: '30d' }
-    );
+    const token = signToken({ id: user.id, email: user.email, role: user.role });
 
     return reply.send({
       success: true,
@@ -157,29 +148,28 @@ export async function authRoutes(fastify: FastifyInstance) {
       return reply.status(401).send({ error: 'Missing or invalid authorization header' });
     }
 
-    const token = authHeader.split(' ')[1];
-    try {
-      const decoded = jwt.verify(token, JWT_SECRET) as { id: string; email: string; role: string };
-      const user = await db.query.users.findFirst({
-        where: eq(users.id, decoded.id),
-      });
-
-      if (!user || !user.isActive) {
-        return reply.status(401).send({ error: 'User session expired or account deactivated' });
-      }
-
-      return reply.send({
-        user: {
-          id: user.id,
-          email: user.email,
-          name: user.name,
-          role: user.role,
-          phone: user.phone,
-          avatarUrl: user.avatarUrl,
-        },
-      });
-    } catch (err) {
+    const claims = readBearerToken(authHeader);
+    if (!claims) {
       return reply.status(401).send({ error: 'Invalid or expired token' });
     }
+
+    const user = await db.query.users.findFirst({
+      where: eq(users.id, claims.id),
+    });
+
+    if (!user || !user.isActive) {
+      return reply.status(401).send({ error: 'User session expired or account deactivated' });
+    }
+
+    return reply.send({
+      user: {
+        id: user.id,
+        email: user.email,
+        name: user.name,
+        role: user.role,
+        phone: user.phone,
+        avatarUrl: user.avatarUrl,
+      },
+    });
   });
 }
