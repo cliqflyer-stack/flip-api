@@ -41,7 +41,13 @@ jobs:
           cache: npm
       - run: npm ci --no-audit --no-fund
       - run: npm run build
+      - name: Create the test schema
+        run: npx drizzle-kit push --force
+        env:
+          DATABASE_URL_UNPOOLED: postgresql://flip:flip@localhost:5432/flip
       - run: npm test
+        env:
+          TEST_DATABASE_URL: postgresql://flip:flip@localhost:5432/flip
       - name: Smoke test the built server
         run: ./scripts/smoke-test.sh
         env:
@@ -71,6 +77,6 @@ jobs:
       - uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
-          aws-region: us-east-1
+          aws-region: us-east-2
           mask-aws-account-id: true
       - run: ./infra/aws/deploy.sh

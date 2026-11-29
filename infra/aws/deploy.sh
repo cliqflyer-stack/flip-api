@@ -1,8 +1,8 @@
 #!/bin/bash
 # Ships the current working tree of api/ to the EC2 instance (S3 + SSM, no SSH).
-# Usage: AWS_PROFILE=snatupp ./infra/aws/deploy.sh
+# Usage: AWS_PROFILE=thesnatchupp ./infra/aws/deploy.sh
 set -euo pipefail
-export AWS_PAGER= AWS_REGION="${AWS_REGION:-us-east-1}"
+export AWS_PAGER= AWS_REGION="${AWS_REGION:-us-east-2}"
 STACK="${STACK:-flip-starter}"
 cd "$(dirname "$0")/../.."
 

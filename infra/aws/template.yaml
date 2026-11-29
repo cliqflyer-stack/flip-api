@@ -19,6 +19,10 @@ Parameters:
   DbInstanceClass:
     Type: String
     Default: db.t4g.micro
+  DbEngineVersion:
+    Type: String
+    Default: '18.6'
+    Description: RDS Postgres version; availability differs by region.
 
 Resources:
   FilesBucket:
@@ -95,7 +99,7 @@ Resources:
     UpdateReplacePolicy: Snapshot
     Properties:
       Engine: postgres
-      EngineVersion: '18.7'
+      EngineVersion: !Ref DbEngineVersion
       DBInstanceClass: !Ref DbInstanceClass
       AllocatedStorage: '20'
       StorageType: gp3
@@ -137,6 +141,9 @@ Resources:
               - Effect: Allow
                 Action: s3:ListBucket
                 Resource: !GetAtt FilesBucket.Arn
+              - Effect: Allow
+                Action: textract:DetectDocumentText
+                Resource: '*' # Textract has no resource-level permissions
               - Effect: Allow
                 Action: secretsmanager:GetSecretValue
                 Resource: !Ref DbSecret
