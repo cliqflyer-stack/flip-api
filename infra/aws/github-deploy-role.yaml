@@ -4,7 +4,10 @@ Description: Role that lets GitHub Actions deploy the Flip API to the flip-start
 Parameters:
   Repository:
     Type: String
-    Default: cliqflyer-stack/flip-api
+    Default: cliqflyer-stack@351630609/flip-api@1446047289
+    Description: >-
+      Repository as it appears in the GitHub OIDC subject. This repo uses immutable subjects
+      (owner@id/name@id); check `gh api repos/OWNER/NAME/actions/oidc/customization/sub`.
   Environment:
     Type: String
     Default: aws-production
