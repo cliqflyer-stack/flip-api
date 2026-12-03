@@ -29,6 +29,55 @@ export function planTiles(width: number, height: number): Tile[] {
   }
 }
 
+/** A tile for the AI reader, with the band of rows whose products it is responsible for. */
+export interface AiTile extends Tile {
+  ownTop: number;
+  ownBottom: number;
+}
+
+// The AI reader misses small products in tall slices, and drops products cut by a slice edge.
+// Near-square slices that overlap by 40% show every product up to 0.4 x the flyer width tall
+// whole in at least one slice.
+const AI_TILE_RATIO = 1;
+const AI_TILE_OVERLAP = 0.4;
+/** Long flyers fall back to taller slices so one reading stays within this many calls. */
+export const MAX_AI_TILES = 24;
+
+/**
+ * Overlapping slices for the AI reader. Each owns the rows from the middle of its overlap with
+ * the slice above to the middle of its overlap with the slice below, so every product is kept
+ * from exactly one slice.
+ */
+export function planAiTiles(width: number, height: number): AiTile[] {
+  let ratio = AI_TILE_RATIO;
+  let tiles: Tile[];
+  for (;;) {
+    const tileHeight = Math.round(width * ratio);
+    if (height <= tileHeight * 1.15) {
+      tiles = [{ top: 0, height }];
+      break;
+    }
+    const count = Math.ceil((height - tileHeight) / (tileHeight * (1 - AI_TILE_OVERLAP))) + 1;
+    if (count > MAX_AI_TILES) {
+      ratio *= 1.25;
+      continue;
+    }
+    // Spread the slices evenly so the last one is not a thin sliver.
+    const step = (height - tileHeight) / (count - 1);
+    tiles = Array.from({ length: count }, (_, i) => ({ top: Math.round(i * step), height: tileHeight }));
+    break;
+  }
+  return tiles.map((tile, i) => {
+    const prev = tiles[i - 1];
+    const next = tiles[i + 1];
+    return {
+      ...tile,
+      ownTop: prev ? (tile.top + prev.top + prev.height) / 2 : 0,
+      ownBottom: next ? (next.top + tile.top + tile.height) / 2 : height,
+    };
+  });
+}
+
 /**
  * Turns a stored image reference into an upload path. Only our own uploads are readable:
  * an absolute URL is reduced to its path and the host is never contacted.

@@ -5,7 +5,8 @@ import sharp from 'sharp';
 import { describe, expect, it, vi } from 'vitest';
 import { detectDeals, parseAiReply } from '../src/services/extraction/ai.js';
 import { cropImage } from '../src/services/image-crop.js';
-import { planTiles, prepareImage, toUploadRef } from '../src/services/extraction/image.js';
+import { MAX_AI_TILES, planAiTiles, planTiles, prepareImage, toUploadRef } from '../src/services/extraction/image.js';
+import { keepOwnDeals } from '../src/services/extraction/reader.js';
 import { matchProducts } from '../src/services/extraction/matching.js';
 import { dedupeLines, readFlyerText } from '../src/services/extraction/ocr.js';
 import { itemsFromAiDeals, joinRaisedCents, parseFlyer } from '../src/services/extraction/parser.js';
@@ -130,6 +131,35 @@ describe('images', () => {
     expect(toUploadRef('http://169.254.169.254/latest/meta-data')).toBeNull();
     expect(toUploadRef('file:///etc/passwd')).toBeNull();
     expect(toUploadRef('data:image/png;base64,AAAA')).toBeNull();
+  });
+
+  it('slices flyers for the AI so each row belongs to exactly one slice', () => {
+    expect(planAiTiles(1000, 1100)).toHaveLength(1);
+    for (const [w, h] of [[297, 1024], [1000, 6000], [1000, 200_000]] as const) {
+      const tiles = planAiTiles(w, h);
+      expect(tiles.length).toBeLessThanOrEqual(MAX_AI_TILES);
+      expect(tiles[0]).toMatchObject({ top: 0, ownTop: 0 });
+      expect(tiles.at(-1)!.top + tiles.at(-1)!.height).toBe(h);
+      expect(tiles.at(-1)!.ownBottom).toBe(h);
+      for (let i = 1; i < tiles.length; i++) {
+        const [prev, tile] = [tiles[i - 1]!, tiles[i]!];
+        expect(tile.ownTop).toBe(prev.ownBottom);
+        // Neighbours overlap by at least 40% of a slice, so no product is cut in both.
+        expect(prev.top + prev.height - tile.top).toBeGreaterThanOrEqual(tile.height * 0.4 - 1);
+      }
+    }
+  });
+
+  it('keeps a product only from the slice that owns its rows', () => {
+    const tiles = planAiTiles(300, 1000);
+    const deal = (y: number) => ({ n: 'x', b: '', s: '', t: '', box: { x: 0.1, y, width: 0.3, height: 0.2 } });
+    // A product centred in the overlap of the first two slices, as each of them sees it.
+    const centre = (tiles[0]!.ownBottom + tiles[1]!.top) / 2;
+    const kept = tiles
+      .slice(0, 2)
+      .flatMap((tile) => keepOwnDeals([deal((centre - tile.top) / tile.height - 0.1)], tile, 1000));
+    expect(kept).toHaveLength(1);
+    expect(kept[0]!.box.y * 1000 + kept[0]!.box.height * 500).toBeCloseTo(centre, 3);
   });
 
   it('tiles long flyers with overlap and covers the whole height', () => {

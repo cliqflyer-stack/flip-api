@@ -143,13 +143,14 @@ describe.skipIf(!local)('extraction queue (Postgres)', async () => {
 
     process.env.GEMINI_API_KEY = 'test-only';
     const first = await run(true, unavailable);
-    expect(first).toMatchObject({ status: 'ready', pagesBilled: 1 });
+    // 600x900 is read as two overlapping slices; the product is kept from one of them.
+    expect(first).toMatchObject({ status: 'ready', pagesBilled: 2 });
     expect(first.items).toMatchObject([{ name: 'Bananas', offerPrice: 0.69, regularPrice: null, flags: ['AI_READ'] }]);
     expect(await count()).toEqual({ products: 0, hotspots: 0 });
 
     process.env.FLYER_AI_AUTO_APPLY = 'true';
     const second = await run(true, unavailable);
-    expect(aiCalls).toBe(1);
+    expect(aiCalls).toBe(2);
     expect(second).toMatchObject({ status: 'applied', pagesBilled: 0 });
     expect(await count()).toEqual({ products: 1, hotspots: 1 });
   });
