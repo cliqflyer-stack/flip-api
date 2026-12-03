@@ -28,8 +28,18 @@ Parameters:
     Type: String
     Default: '18.6'
     Description: RDS Postgres version; availability differs by region.
+  # CloudFront for uploads (disabled until AWS Support verifies the account; see README):
+  # FilesDomain:
+  #   Type: String
+  #   Default: ''
+  #   Description: Hostname for uploaded files through CloudFront (for example cdn.example.com). Empty means no CloudFront.
+  # FilesCertificateArn:
+  #   Type: String
+  #   Default: ''
+  #   Description: ACM certificate for FilesDomain. Must be in us-east-1 (CloudFront requirement).
 
 Conditions:
+  # HasFilesDomain: !Not [!Equals [!Ref FilesDomain, '']]
   HasDomain: !Not [!Equals [!Ref ApiDomain, '']]
   HasHttpCidr: !And [!Not [!Equals [!Ref HttpCidr, '']], !Not [!Condition HasDomain]]
 
@@ -48,6 +58,14 @@ Resources:
         ServerSideEncryptionConfiguration:
           - ServerSideEncryptionByDefault:
               SSEAlgorithm: AES256
+      # Signed URLs are read straight from S3; the admin draws flyer images on a canvas,
+      # which needs CORS. Only GET/HEAD, and only with a valid signature (the bucket is private).
+      CorsConfiguration:
+        CorsRules:
+          - AllowedOrigins: ['*']
+            AllowedMethods: [GET, HEAD]
+            AllowedHeaders: ['*']
+            MaxAge: 86400
       LifecycleConfiguration:
         Rules:
           - Id: expire-migration-dumps
@@ -69,6 +87,103 @@ Resources:
             Condition:
               Bool:
                 aws:SecureTransport: 'false'
+          # - !If
+          #   - HasFilesDomain
+          #   - Sid: CloudFrontReadsUploads
+          #     Effect: Allow
+          #     Principal: { Service: cloudfront.amazonaws.com }
+          #     Action: s3:GetObject
+          #     Resource: !Sub '${FilesBucket.Arn}/uploads/*'
+          #     Condition:
+          #       StringEquals:
+          #         AWS:SourceArn: !Sub 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${FilesDistribution}'
+          #   - !Ref AWS::NoValue
+
+  # --- CloudFront for uploads: disabled until AWS Support verifies the account for CloudFront. ---
+  # To enable, uncomment FilesDomain/FilesCertificateArn, HasFilesDomain, the bucket policy statement
+  # above, these four resources and the two outputs at the end, then follow "Uploaded files" in README.md.
+  # FilesOriginAccess:
+  #   Type: AWS::CloudFront::OriginAccessControl
+  #   Condition: HasFilesDomain
+  #   Properties:
+  #     OriginAccessControlConfig:
+  #       Name: !Sub '${AWS::StackName}-files'
+  #       Description: CloudFront reads the uploads bucket
+  #       OriginAccessControlOriginType: s3
+  #       SigningBehavior: always
+  #       SigningProtocol: sigv4
+
+  # FilesDistribution:
+  #   Type: AWS::CloudFront::Distribution
+  #   Condition: HasFilesDomain
+  #   Properties:
+  #     DistributionConfig:
+  #       Enabled: true
+  #       Comment: Flip uploaded flyers and images
+  #       Aliases: [!Ref FilesDomain]
+  #       HttpVersion: http2and3
+  #       IPV6Enabled: true
+  #       PriceClass: PriceClass_200 # includes India
+  #       ViewerCertificate:
+  #         AcmCertificateArn: !Ref FilesCertificateArn
+  #         SslSupportMethod: sni-only
+  #         MinimumProtocolVersion: TLSv1.2_2021
+  #       Origins:
+  #         - Id: files
+  #           DomainName: !GetAtt FilesBucket.RegionalDomainName
+  #           OriginAccessControlId: !GetAtt FilesOriginAccess.Id
+  #           S3OriginConfig:
+  #             OriginAccessIdentity: ''
+  #       # Only uploads/ is readable (the bucket policy also limits CloudFront to it).
+  #       CacheBehaviors:
+  #         - PathPattern: /uploads/*
+  #           TargetOriginId: files
+  #           ViewerProtocolPolicy: redirect-to-https
+  #           AllowedMethods: [GET, HEAD]
+  #           Compress: true
+  #           CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6 # Managed-CachingOptimized
+  #           ResponseHeadersPolicyId: !Ref FilesHeaders
+  #       DefaultCacheBehavior:
+  #         TargetOriginId: files
+  #         ViewerProtocolPolicy: redirect-to-https
+  #         AllowedMethods: [GET, HEAD]
+  #         CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad # Managed-CachingDisabled
+  #         FunctionAssociations:
+  #           - EventType: viewer-request
+  #             FunctionARN: !GetAtt FilesNotFound.FunctionMetadata.FunctionARN
+
+  # FilesHeaders:
+  #   Type: AWS::CloudFront::ResponseHeadersPolicy
+  #   Condition: HasFilesDomain
+  #   Properties:
+  #     ResponseHeadersPolicyConfig:
+  #       Name: !Sub '${AWS::StackName}-files'
+  #       Comment: Public images; the admin draws them on a canvas, so any origin may read them
+  #       CorsConfig:
+  #         AccessControlAllowOrigins: { Items: ['*'] }
+  #         AccessControlAllowMethods: { Items: [GET, HEAD] }
+  #         AccessControlAllowHeaders: { Items: ['*'] }
+  #         AccessControlAllowCredentials: false
+  #         AccessControlMaxAgeSec: 86400
+  #         OriginOverride: true
+  #       SecurityHeadersConfig:
+  #         ContentTypeOptions: { Override: true }
+  #         StrictTransportSecurity: { AccessControlMaxAgeSec: 31536000, IncludeSubdomains: false, Override: true }
+  #         ReferrerPolicy: { ReferrerPolicy: strict-origin-when-cross-origin, Override: true }
+
+  # FilesNotFound:
+  #   Type: AWS::CloudFront::Function
+  #   Condition: HasFilesDomain
+  #   Properties:
+  #     Name: !Sub '${AWS::StackName}-files-404'
+  #     AutoPublish: true
+  #     FunctionConfig:
+  #       Comment: Anything outside /uploads/ is not served
+  #       Runtime: cloudfront-js-2.0
+  #     FunctionCode: |
+  #       function handler() {
+  #         return { statusCode: 404, statusDescription: 'Not Found' };
+  #       }
 
   AppSecurityGroup:
     Type: AWS::EC2::SecurityGroup
@@ -294,3 +409,11 @@ Outputs:
     Condition: HasDomain
     Description: Add a DNS A record for ApiDomain pointing at ApiUrl's address
     Value: !Sub 'https://${ApiDomain}'
+  # FilesDomainTarget:
+  #   Condition: HasFilesDomain
+  #   Description: Point FilesDomain at this with a CNAME record
+  #   Value: !GetAtt FilesDistribution.DomainName
+  # FilesBaseUrl:
+  #   Condition: HasFilesDomain
+  #   Description: Set as FILES_BASE_URL on the API
+  #   Value: !Sub 'https://${FilesDomain}'

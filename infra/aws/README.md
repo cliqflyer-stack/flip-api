@@ -8,7 +8,7 @@ policy blocks `us-east-1` and Textract). Render + Neon keep running separately.
 | API | EC2 `t4g.micro`, Node 22, systemd unit `flip-api` on port 3000 behind nginx, no SSH (use SSM) |
 | Public URL | `https://api.theswippe.com` (Let's Encrypt certificate on the instance, renewed by `certbot-renew.timer`) |
 | Database | RDS Postgres 18.6 `db.t4g.micro`, private, 1-day backups, deletion protection |
-| Files | Private S3 bucket, `uploads/` prefix, served by the API at `/uploads/*` |
+| Files | Private S3 bucket, `uploads/` prefix. The API's `/uploads/*` redirects to a signed S3 URL valid for 1 hour |
 | Secrets | DB password in Secrets Manager; `JWT_SECRET` generated on the instance (`/etc/flip/jwt`) |
 
 ## Deploy code
@@ -82,6 +82,8 @@ DNS (GoDaddy, `theswippe.com`):
 | --- | --- | --- | --- |
 | A | `api` | the stack's Elastic IP (`ApiUrl` output) | Points the API name at the server |
 | CNAME | `_e5a53d5c56d1e0a668b954399fb11b6e.api` | `_f4824976...acm-validations.aws.` | ACM certificate for a future CloudFront setup; harmless |
+| CNAME | `cdn` | `FilesDomainTarget` output (`*.cloudfront.net`) | Not added yet: only once CloudFront is enabled |
+| CNAME | `_4bfccbec72d6f0cf4856605493a95182.cdn` | `_31e42625...acm-validations.aws.` | Certificate for `cdn`; keep for renewals |
 
 Set up a new or replaced instance (the A record must point at it first):
 ```bash
@@ -98,9 +100,30 @@ aws cloudformation deploy --profile thesnatchupp --region us-east-2 --stack-name
 ```
 Leave `ApiDomain` empty and set `HttpCidr=<ip>/32` to go back to plain HTTP for one address.
 
-**CloudFront** was tried first and refused: this account must be verified by AWS Support before it
-can create CloudFront resources. A certificate for `api.theswippe.com` is already issued in ACM
-(`us-east-1`) for when that is resolved.
+**CloudFront distributions are refused** until AWS Support verifies this account (seen twice on
+2026-12-03; creating an origin access control alone was allowed). Certificates for
+`api.theswippe.com` and `cdn.theswippe.com` are already issued in ACM (`us-east-1`).
+
+## Uploaded files
+The API writes uploads to the private S3 bucket. Stored image URLs stay `/uploads/<key>`; the API
+checks the file exists and answers with a 302 to a signed S3 URL (valid 1 hour; the redirect itself
+may be cached 5 minutes). The signed URL forces the content type from the allowlist, so S3 never
+serves active content, and the bucket's CORS rule (`GET`/`HEAD`, any origin) lets the admin draw flyer
+images on a canvas. An unsigned S3 URL is refused.
+
+### Enabling CloudFront later
+Blocked until AWS Support verifies the account (`Your account must be verified before you can add
+new CloudFront resources`). The certificate for `cdn.theswippe.com` is already issued in ACM
+(`us-east-1`) and its validation CNAME is in GoDaddy. Then:
+1. Uncomment the CloudFront blocks in `template.yaml` (marked "CloudFront for uploads") and in
+   `src/routes/files.ts`, and deploy the stack with `FilesDomain=cdn.theswippe.com` and
+   `FilesCertificateArn=<certificate ARN>`.
+2. Add `CNAME cdn` → the stack's `FilesDomainTarget` output.
+3. Add `FILES_BASE_URL=https://cdn.theswippe.com` to `/etc/flip/override.env`, deploy the API and
+   `sudo systemctl restart flip-api`.
+
+Uploaded keys are unique (time and random suffix), so caching is safe. If a file is ever replaced in
+place under CloudFront, invalidate it: `aws cloudfront create-invalidation --distribution-id <id> --paths '/uploads/<key>'`.
 
 ## Before switching the apps over
 - Set `CORS_ALLOWLIST` in `/etc/flip/override.env` to the admin and web app origins, then

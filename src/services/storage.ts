@@ -2,7 +2,8 @@ import fs from 'fs';
 import path from 'path';
 import { Readable } from 'stream';
 import { fileURLToPath } from 'url';
-import { GetObjectCommand, PutObjectCommand, S3Client, NoSuchKey } from '@aws-sdk/client-s3';
+import { GetObjectCommand, HeadObjectCommand, NoSuchKey, NotFound, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
 /**
  * File storage for flyers and images. Uses S3 when S3_BUCKET is set, local disk otherwise.
@@ -62,6 +63,37 @@ export async function saveFile(key: string, body: Buffer): Promise<string> {
     await fs.promises.writeFile(target, body);
   }
   return `/uploads/${clean}`;
+}
+
+/** How long a signed file URL works. Clients re-request `/uploads/...` for a fresh one. */
+export const SIGNED_URL_SECONDS = 60 * 60;
+
+/**
+ * A short-lived signed S3 URL for a stored file, or null when it does not exist.
+ * The response type is forced from the allowlist, so S3 never serves active content.
+ */
+export async function signedFileUrl(key: string): Promise<string | null> {
+  const clean = safeKey(key);
+  if (!clean || !isS3Enabled()) return null;
+  const Key = S3_PREFIX + clean;
+  try {
+    await s3().send(new HeadObjectCommand({ Bucket: bucket(), Key }));
+  } catch (err) {
+    if (err instanceof NotFound || err instanceof NoSuchKey) return null;
+    throw err;
+  }
+  const type = contentTypeFor(clean);
+  return getSignedUrl(
+    s3(),
+    new GetObjectCommand({
+      Bucket: bucket(),
+      Key,
+      ResponseContentType: type,
+      ...(type === 'application/octet-stream' && { ResponseContentDisposition: 'attachment' }),
+      ResponseCacheControl: `private, max-age=${SIGNED_URL_SECONDS}`,
+    }),
+    { expiresIn: SIGNED_URL_SECONDS },
+  );
 }
 
 /** Streams a stored file, or null when it does not exist. */
