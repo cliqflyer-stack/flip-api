@@ -5,7 +5,8 @@ policy blocks `us-east-1` and Textract). Render + Neon keep running separately.
 
 | Piece | What |
 | --- | --- |
-| API | EC2 `t4g.micro`, Node 22, systemd unit `flip-api`, port 80, no SSH (use SSM) |
+| API | EC2 `t4g.micro`, Node 22, systemd unit `flip-api` on port 3000 behind nginx, no SSH (use SSM) |
+| Public URL | `https://api.theswippe.com` (Let's Encrypt certificate on the instance, renewed by `certbot-renew.timer`) |
 | Database | RDS Postgres 18.6 `db.t4g.micro`, private, 1-day backups, deletion protection |
 | Files | Private S3 bucket, `uploads/` prefix, served by the API at `/uploads/*` |
 | Secrets | DB password in Secrets Manager; `JWT_SECRET` generated on the instance (`/etc/flip/jwt`) |
@@ -70,20 +71,44 @@ sudo journalctl -u flip-api -f
 ```
 (`start-session` needs the Session Manager plugin installed locally.)
 
-## Change who can reach the API
-Port 80 is limited to one CIDR. If your IP changes:
+## Domain and HTTPS
+`ApiDomain=api.theswippe.com` opens ports 80 and 443 to everyone. nginx on the instance answers only
+that hostname (the bare IP is refused), redirects HTTP to HTTPS and passes requests to Node on port
+3000. `/etc/flip/override.env` holds `PORT=3000` and `TRUST_PROXY=1` and survives deploys.
+
+DNS (GoDaddy, `theswippe.com`):
+
+| Type | Name | Value | Why |
+| --- | --- | --- | --- |
+| A | `api` | the stack's Elastic IP (`ApiUrl` output) | Points the API name at the server |
+| CNAME | `_e5a53d5c56d1e0a668b954399fb11b6e.api` | `_f4824976...acm-validations.aws.` | ACM certificate for a future CloudFront setup; harmless |
+
+Set up a new or replaced instance (the A record must point at it first):
+```bash
+AWS_PROFILE=thesnatchupp ./infra/aws/setup-https.sh api.theswippe.com --certificate
+```
+`--certificate` accepts the Let's Encrypt Subscriber Agreement. Check renewal with
+`sudo certbot renew --dry-run` on the instance.
+
+Change the firewall (review the change set first: a newer Amazon Linux AMI would replace the instance):
 ```bash
 aws cloudformation deploy --profile thesnatchupp --region us-east-2 --stack-name flip-starter \
   --template-file infra/aws/template.yaml --capabilities CAPABILITY_IAM \
-  --parameter-overrides HttpCidr=<your-ip>/32
+  --parameter-overrides ApiDomain=api.theswippe.com
 ```
-Review the change set before updating: a newer Amazon Linux AMI in the parameter would replace the instance.
+Leave `ApiDomain` empty and set `HttpCidr=<ip>/32` to go back to plain HTTP for one address.
 
-## Before opening to the public
-- Add HTTPS (CloudFront or a domain with a certificate); the admin on Vercel cannot call plain HTTP.
-- Set `CORS_ALLOWLIST` (add it to `write-env.sh`) to the admin and app origins.
+**CloudFront** was tried first and refused: this account must be verified by AWS Support before it
+can create CloudFront resources. A certificate for `api.theswippe.com` is already issued in ACM
+(`us-east-1`) for when that is resolved.
+
+## Before switching the apps over
+- Set `CORS_ALLOWLIST` in `/etc/flip/override.env` to the admin and web app origins, then
+  `sudo systemctl restart flip-api`.
+- Copy Neon into RDS again just before switching (the RDS copy is from 2026-11-29).
 
 ## Known limits
-- A replaced instance gets a new `JWT_SECRET` (users sign in again) and needs a redeploy.
+- A replaced instance gets a new `JWT_SECRET` (users sign in again), needs a redeploy, a new A
+  record if its address changes, and `setup-https.sh`.
 - The API connects as the RDS master user.
 - The data was copied once from Neon; the two databases are not kept in sync.

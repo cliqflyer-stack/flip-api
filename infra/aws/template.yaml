@@ -9,7 +9,12 @@ Parameters:
     Description: Public subnet for the API instance
   HttpCidr:
     Type: String
-    Description: Who may reach the API on port 80. Keep it to your own IP until write endpoints require auth.
+    Default: ''
+    Description: Optional range that may reach the instance on port 80 when ApiDomain is empty (for example your own IP).
+  ApiDomain:
+    Type: String
+    Default: ''
+    Description: Public API hostname served over HTTPS by nginx on the instance (see setup-https.sh). Opens ports 80 and 443 to everyone.
   Ami:
     Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
     Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64
@@ -23,6 +28,10 @@ Parameters:
     Type: String
     Default: '18.6'
     Description: RDS Postgres version; availability differs by region.
+
+Conditions:
+  HasDomain: !Not [!Equals [!Ref ApiDomain, '']]
+  HasHttpCidr: !And [!Not [!Equals [!Ref HttpCidr, '']], !Not [!Condition HasDomain]]
 
 Resources:
   FilesBucket:
@@ -67,10 +76,29 @@ Resources:
       GroupDescription: Flip API - HTTP from allowed range only, no SSH (use SSM)
       VpcId: !Ref VpcId
       SecurityGroupIngress:
-        - IpProtocol: tcp
-          FromPort: 80
-          ToPort: 80
-          CidrIp: !Ref HttpCidr
+        - !If
+          - HasDomain
+          - IpProtocol: tcp
+            FromPort: 443
+            ToPort: 443
+            CidrIp: 0.0.0.0/0
+            Description: HTTPS
+          - !Ref AWS::NoValue
+        - !If
+          - HasDomain
+          - IpProtocol: tcp
+            FromPort: 80
+            ToPort: 80
+            CidrIp: 0.0.0.0/0
+            Description: HTTP redirect and certificate validation
+          - !If
+            - HasHttpCidr
+            - IpProtocol: tcp
+              FromPort: 80
+              ToPort: 80
+              CidrIp: !Ref HttpCidr
+              Description: Direct access
+            - !Ref AWS::NoValue
 
   DbSecurityGroup:
     Type: AWS::EC2::SecurityGroup
@@ -262,3 +290,7 @@ Outputs:
     Value: !Ref FilesBucket
   DatabaseEndpoint:
     Value: !GetAtt Database.Endpoint.Address
+  PublicApiUrl:
+    Condition: HasDomain
+    Description: Add a DNS A record for ApiDomain pointing at ApiUrl's address
+    Value: !Sub 'https://${ApiDomain}'
