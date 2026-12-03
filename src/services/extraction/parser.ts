@@ -260,8 +260,11 @@ export function itemsFromAiDeals(deals: AiDeal[], { autoApply = false } = {}): E
     .slice(0, MAX_ITEMS)
     .map((deal, i) => {
       const flags: ItemFlag[] = autoApply ? [] : ['AI_READ'];
-      let regularPrice = deal.w ?? (deal.sv !== undefined && !deal.q ? round(deal.p + deal.sv, 2) : null);
-      if (regularPrice !== null && regularPrice <= deal.p && !deal.q) {
+      const offer = deal.p ?? null;
+      // A regular price alone is not an offer; with no offer price both stay empty.
+      let regularPrice = offer === null ? null : (deal.w ?? (deal.sv !== undefined && !deal.q ? round(offer + deal.sv, 2) : null));
+      if (offer === null) flags.push('NO_PRICE');
+      if (offer !== null && regularPrice !== null && regularPrice <= offer && !deal.q) {
         flags.push('PRICE_MISMATCH');
         regularPrice = null;
       }
@@ -274,9 +277,9 @@ export function itemsFromAiDeals(deals: AiDeal[], { autoApply = false } = {}): E
         description: deal.s,
         category: categoryFor(`${deal.n} ${deal.s}`),
         unit: deal.q ? `${deal.q} for` : deal.s.slice(0, 40) || 'each',
-        offerPrice: round(deal.p, 2),
+        offerPrice: offer === null ? null : round(offer, 2),
         regularPrice,
-        badgeText: deal.t || (deal.q ? `${deal.q} FOR $${deal.p.toFixed(2)}` : ''),
+        badgeText: deal.t || (deal.q && offer !== null ? `${deal.q} FOR $${offer.toFixed(2)}` : ''),
         box: { x: round(x), y: round(y), width: round(Math.min(width, 1 - x)), height: round(Math.min(height, 1 - y)) },
         confidence: 0.8,
         flags,

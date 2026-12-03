@@ -170,16 +170,18 @@ describe('AI reader', () => {
     deals: [
       { n: 'Tide Pods', p: 12.99, sv: 3, box: [100, 500, 300, 900] },
       { n: 'Bananas', p: 0.69, w: 0.5, box: [400, 100, 500, 300] },
-      { n: 'No price', box: [0, 0, 10, 10] },
+      { n: 'No price', t: '20% OFF', box: [0, 0, 80, 200] },
+      { n: 'Speck', box: [0, 0, 10, 10] },
       { n: 'Inverted box', p: 1, box: [500, 500, 100, 100] },
     ],
   });
 
   it('keeps only usable deals and applies the same price rules', () => {
     const items = itemsFromAiDeals(parseAiReply('```json\n' + reply + '\n```'));
-    expect(items.map((i) => i.name)).toEqual(['Tide Pods', 'Bananas']);
-    expect(items[0]).toMatchObject({ regularPrice: 15.99, flags: ['AI_READ'], needsReview: true, box: { x: 0.5, y: 0.1, width: 0.4, height: 0.2 } });
-    expect(items[1]).toMatchObject({ regularPrice: null, flags: ['AI_READ', 'PRICE_MISMATCH'] });
+    expect(items.map((i) => i.name)).toEqual(['No price', 'Tide Pods', 'Bananas']);
+    expect(items[0]).toMatchObject({ offerPrice: null, regularPrice: null, flags: ['AI_READ', 'NO_PRICE'], needsReview: true });
+    expect(items[1]).toMatchObject({ regularPrice: 15.99, flags: ['AI_READ'], needsReview: true, box: { x: 0.5, y: 0.1, width: 0.4, height: 0.2 } });
+    expect(items[2]).toMatchObject({ regularPrice: null, flags: ['AI_READ', 'PRICE_MISMATCH'] });
     expect(() => parseAiReply('not json')).toThrow('unreadable');
   });
 
@@ -191,7 +193,7 @@ describe('AI reader', () => {
       .mockResolvedValueOnce(new Response('quota', { status: 429 }))
       .mockResolvedValueOnce(new Response('API key not valid', { status: 400 }));
     vi.stubGlobal('fetch', fetchMock);
-    expect(await detectDeals(Buffer.from('x'))).toHaveLength(2);
+    expect(await detectDeals(Buffer.from('x'))).toHaveLength(3);
     const [url, init] = fetchMock.mock.calls[0]!;
     expect(url).not.toContain('test-only-key');
     expect(init.headers['x-goog-api-key']).toBe('test-only-key');
