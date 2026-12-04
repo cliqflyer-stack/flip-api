@@ -1,5 +1,4 @@
 import { FastifyInstance } from 'fastify';
-import path from 'path';
 import { z } from 'zod';
 import { eq } from 'drizzle-orm';
 import { cropFlyerArea } from '../services/image-crop.js';
@@ -7,6 +6,7 @@ import { ExtractionError } from '../services/extraction/errors.js';
 import { db } from '../db/index.js';
 import { products } from '../db/schema.js';
 import { saveFile } from '../services/storage.js';
+import { normalizeUpload, UploadRejectedError } from '../services/upload-file.js';
 import { requireAdmin } from '../services/auth.js';
 import { UPLOAD_RATE_LIMIT } from '../services/rate-limits.js';
 
@@ -26,9 +26,19 @@ export async function uploadRoutes(fastify: FastifyInstance) {
       return reply.status(400).send({ error: 'No file provided' });
     }
 
-    const ext = path.extname(data.filename) || '.jpg';
-    const safeName = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}${ext}`;
-    const publicUrl = await saveFile(safeName, await data.toBuffer());
+    let upload;
+    try {
+      upload = await normalizeUpload(await data.toBuffer());
+    } catch (err) {
+      if (err instanceof UploadRejectedError) {
+        return reply.status(err.status).send({ error: err.message });
+      }
+      throw err;
+    }
+
+    // The extension comes from the detected content, never from the client's file name.
+    const safeName = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}${upload.ext}`;
+    const publicUrl = await saveFile(safeName, upload.body);
 
     return reply.status(201).send({
       success: true,

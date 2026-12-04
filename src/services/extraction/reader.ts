@@ -3,7 +3,7 @@ import sharp from 'sharp';
 import { aiConfigured, aiEngine, type AiDeal, detectDeals, type DetectDeals } from './ai.js';
 import { ExtractionError } from './errors.js';
 import { containment, iou } from './geometry.js';
-import { type PreparedImage, renderTile } from './image.js';
+import { type AiTile, planAiTiles, type PreparedImage, renderTile } from './image.js';
 import * as queue from './jobs.js';
 import { type DetectText, readFlyerText } from './ocr.js';
 import { itemsFromAiDeals, parseFlyer } from './parser.js';
@@ -11,6 +11,8 @@ import type { ExtractedItem } from './types.js';
 
 /** Enough to read small print while keeping image tokens down. */
 const AI_MAX_WIDTH = 1536;
+/** Narrower flyers are enlarged to this width before the AI reads them. */
+const AI_MIN_WIDTH = 1024;
 const UNAVAILABLE = new Set(['OCR_NOT_CONFIGURED', 'OCR_NOT_SUBSCRIBED']);
 
 export interface Readers {
@@ -43,25 +45,32 @@ export function dedupeDeals(deals: AiDeal[]): AiDeal[] {
 }
 
 async function readWithAi(job: queue.Job, image: PreparedImage, detect?: DetectDeals): Promise<AiDeal[]> {
-  await assertBudget(image.tiles.length);
+  const tiles = planAiTiles(image.width, image.height);
+  await assertBudget(tiles.length);
   const all: AiDeal[] = [];
   const billed = () => queue.recordBilledPage(job);
-  for (const tile of image.tiles) {
+  for (const tile of tiles) {
+    // Small flyers are enlarged: the model reads small print far better at this size.
     const jpeg = await sharp(await renderTile(image, tile))
-      .resize({ width: AI_MAX_WIDTH, withoutEnlargement: true })
-      .jpeg({ quality: 85 })
+      .resize({ width: image.width < AI_MIN_WIDTH ? AI_MIN_WIDTH : Math.min(image.width, AI_MAX_WIDTH), kernel: 'lanczos3' })
+      .jpeg({ quality: 88 })
       .toBuffer();
     const deals = detect ? await detect(jpeg) : await detectDeals(jpeg, billed);
     if (detect) await billed();
-    for (const deal of deals) {
-      const { y, height } = deal.box;
-      all.push({
-        ...deal,
-        box: { ...deal.box, y: (tile.top + y * tile.height) / image.height, height: (height * tile.height) / image.height },
-      });
-    }
+    all.push(...keepOwnDeals(deals, tile, image.height));
   }
   return dedupeDeals(all);
+}
+
+/** Maps a slice's deals onto the whole flyer, keeping those centred in the rows it owns. */
+export function keepOwnDeals(deals: AiDeal[], tile: AiTile, flyerHeight: number): AiDeal[] {
+  return deals.flatMap((deal) => {
+    const top = tile.top + deal.box.y * tile.height;
+    const height = deal.box.height * tile.height;
+    const centre = top + height / 2;
+    if (centre < tile.ownTop || centre >= tile.ownBottom) return [];
+    return [{ ...deal, box: { ...deal.box, y: top / flyerHeight, height: height / flyerHeight } }];
+  });
 }
 
 export async function readItems(

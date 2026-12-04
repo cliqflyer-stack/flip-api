@@ -63,7 +63,12 @@ const tokenFor = (user: typeof admin) => signToken({ id: user.id, email: user.em
 const boundary = 'flip-test-boundary';
 const multipartFile = {
   headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
-  payload: `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="a.png"\r\nContent-Type: image/png\r\n\r\ndata\r\n--${boundary}--\r\n`,
+  // A real 1x1 PNG: the upload route checks the bytes, not the file name.
+  payload: Buffer.concat([
+    Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="a.png"\r\nContent-Type: image/png\r\n\r\n`),
+    Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64'),
+    Buffer.from(`\r\n--${boundary}--\r\n`),
+  ]),
 };
 
 const flyer = { merchantId: 'm1', title: 'Weekly', flyerImageUrl: '/uploads/a.png' };

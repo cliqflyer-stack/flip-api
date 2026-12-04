@@ -11,8 +11,8 @@ export interface DealSearchResult {
   brand: string;
   description: string;
   category: string;
-  regularPrice: string | number;
-  offerPrice: string | number;
+  regularPrice: string | number | null;
+  offerPrice: string | number | null;
   unit: string;
   productImageUrl: string;
   hasHotspot: boolean;

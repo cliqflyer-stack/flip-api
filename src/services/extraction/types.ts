@@ -22,7 +22,10 @@ export type ItemFlag =
   | 'PRICE_MISMATCH'
   | 'SEVERAL_PRICES'
   | 'LOW_OCR_CONFIDENCE'
-  | 'AI_READ';
+  | 'AI_READ'
+  | 'NO_PRICE'
+  /** Drawn by an admin in the review screen rather than read from the flyer. */
+  | 'MANUAL';
 
 export interface ExtractedItem {
   id: string;
@@ -31,7 +34,8 @@ export interface ExtractedItem {
   description: string;
   category: string;
   unit: string;
-  offerPrice: number;
+  /** Null when the flyer prints no price for this product. */
+  offerPrice: number | null;
   /** Only set when the flyer prints it (or prints the saving). Never estimated. */
   regularPrice: number | null;
   badgeText: string;

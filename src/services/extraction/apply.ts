@@ -1,3 +1,4 @@
+import { randomBytes } from 'crypto';
 import { eq } from 'drizzle-orm';
 import { db } from '../../db/index.js';
 import { flyerExtractionJobs, flyers, hotspots, products } from '../../db/schema.js';
@@ -9,13 +10,15 @@ import type { Job } from './jobs.js';
 import type { Box, ExtractedItem } from './types.js';
 
 export interface Selection {
-  itemId: string;
+  /** An item of this extraction, or null for a region the admin drew by hand. */
+  itemId: string | null;
   name: string;
   brand: string;
   description: string;
   category: string;
   unit: string;
-  offerPrice: number;
+  /** Null when the flyer shows no price; the regular price must then be null too. */
+  offerPrice: number | null;
   regularPrice: number | null;
   box: Box;
   /** An existing product of this flyer; null creates one. */
@@ -53,15 +56,40 @@ export async function applyExtraction(job: Job, selections: Selection[], options
     throw new ExtractionError('EXTRACTION_NOT_READY', 'This extraction has not finished', { status: 409 });
   }
   const known = new Set(job.items.map((i) => i.id));
-  if (selections.some((s) => !known.has(s.itemId)) || new Set(selections.map((s) => s.itemId)).size !== selections.length) {
+  const detected = selections.flatMap((s) => (s.itemId === null ? [] : [s.itemId]));
+  if (detected.some((id) => !known.has(id)) || new Set(detected).size !== detected.length) {
     throw new ExtractionError('UNKNOWN_ITEM', 'Items must come from this extraction, each at most once', { status: 422 });
   }
+  if (selections.some((s) => s.offerPrice === null && s.regularPrice !== null)) {
+    throw new ExtractionError('INVALID_PRICE', 'A regular price needs an offer price', { status: 422 });
+  }
+  // Hand-drawn regions become items of this extraction, so applying again updates them.
+  const resolved = selections.map((s) => ({ ...s, itemId: s.itemId ?? `m${randomBytes(5).toString('hex')}` }));
+  const manual: ExtractedItem[] = resolved
+    .filter((_, i) => selections[i]!.itemId === null)
+    .map((s) => ({
+      id: s.itemId,
+      name: s.name,
+      brand: s.brand,
+      description: s.description,
+      category: s.category,
+      unit: s.unit,
+      offerPrice: s.offerPrice,
+      regularPrice: s.regularPrice,
+      badgeText: '',
+      box: s.box,
+      confidence: 1,
+      flags: ['MANUAL'],
+      needsReview: false,
+      matchedProductId: s.productId,
+      applied: false,
+    }));
 
   // Thumbnails are written before the transaction: file storage cannot be rolled back, and
   // fixed names mean a retry simply overwrites them.
-  const image = selections.some((s) => !s.productId) ? await loadUploadedImage(job.imageUrl) : null;
+  const image = resolved.some((s) => !s.productId) ? await loadUploadedImage(job.imageUrl) : null;
   const thumbnails = new Map<string, string>();
-  for (const s of selections) {
+  for (const s of resolved) {
     if (s.productId || !image) continue;
     thumbnails.set(s.itemId, (await cropImage(image, s.box, `${job.id}_${s.itemId}.jpg`)).url);
   }
@@ -86,7 +114,7 @@ export async function applyExtraction(job: Job, selections: Selection[], options
     );
 
     const applied = new Set<string>();
-    for (const s of selections) {
+    for (const s of resolved) {
       if (s.productId && !flyerProducts.has(s.productId)) {
         throw new ExtractionError('UNKNOWN_PRODUCT', 'A selected product does not belong to this flyer', { status: 422 });
       }
@@ -102,9 +130,9 @@ export async function applyExtraction(job: Job, selections: Selection[], options
           description: s.description,
           category: s.category,
           unit: s.unit,
-          offerPrice: s.offerPrice.toFixed(2),
-          // The column is required; equal prices mean "no discount shown".
-          regularPrice: (s.regularPrice ?? s.offerPrice).toFixed(2),
+          offerPrice: s.offerPrice?.toFixed(2) ?? null,
+          // Equal prices mean "no discount shown"; both null means "no price shown".
+          regularPrice: (s.regularPrice ?? s.offerPrice)?.toFixed(2) ?? null,
           imageUrl: thumbnails.get(s.itemId)!,
         };
         await tx
@@ -116,7 +144,7 @@ export async function applyExtraction(job: Job, selections: Selection[], options
       const spot = {
         productId,
         ...s.box,
-        priceOverride: s.productId ? s.offerPrice.toFixed(2) : null,
+        priceOverride: s.productId ? (s.offerPrice?.toFixed(2) ?? null) : null,
       };
       await tx
         .insert(hotspots)
@@ -130,7 +158,9 @@ export async function applyExtraction(job: Job, selections: Selection[], options
         .update(flyerExtractionJobs)
         .set({
           status: 'applied',
-          items: current.items.map((i) => (applied.has(i.id) ? { ...i, applied: true } : i)),
+          items: [...current.items, ...manual.filter((m) => applied.has(m.id))].map((i) =>
+            applied.has(i.id) ? { ...i, applied: true } : i,
+          ),
           updatedAt: new Date(),
         })
         .where(eq(flyerExtractionJobs.id, job.id));

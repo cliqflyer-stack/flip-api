@@ -108,8 +108,9 @@ export const products = pgTable('products', {
   name: text('name').notNull(),
   brand: text('brand').notNull().default(''),
   description: text('description').notNull().default(''),
-  regularPrice: numeric('regular_price', { precision: 10, scale: 2 }).notNull(),
-  offerPrice: numeric('offer_price', { precision: 10, scale: 2 }).notNull(),
+  /** Null when the flyer shows the product without a price. */
+  regularPrice: numeric('regular_price', { precision: 10, scale: 2 }),
+  offerPrice: numeric('offer_price', { precision: 10, scale: 2 }),
   unit: text('unit').default('each'),
   category: text('category').notNull().default('General'),
   sku: text('sku'),

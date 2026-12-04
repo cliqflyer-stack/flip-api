@@ -5,7 +5,8 @@ import sharp from 'sharp';
 import { describe, expect, it, vi } from 'vitest';
 import { detectDeals, parseAiReply } from '../src/services/extraction/ai.js';
 import { cropImage } from '../src/services/image-crop.js';
-import { planTiles, prepareImage, toUploadRef } from '../src/services/extraction/image.js';
+import { MAX_AI_TILES, planAiTiles, planTiles, prepareImage, toUploadRef } from '../src/services/extraction/image.js';
+import { keepOwnDeals } from '../src/services/extraction/reader.js';
 import { matchProducts } from '../src/services/extraction/matching.js';
 import { dedupeLines, readFlyerText } from '../src/services/extraction/ocr.js';
 import { itemsFromAiDeals, joinRaisedCents, parseFlyer } from '../src/services/extraction/parser.js';
@@ -132,6 +133,35 @@ describe('images', () => {
     expect(toUploadRef('data:image/png;base64,AAAA')).toBeNull();
   });
 
+  it('slices flyers for the AI so each row belongs to exactly one slice', () => {
+    expect(planAiTiles(1000, 1100)).toHaveLength(1);
+    for (const [w, h] of [[297, 1024], [1000, 6000], [1000, 200_000]] as const) {
+      const tiles = planAiTiles(w, h);
+      expect(tiles.length).toBeLessThanOrEqual(MAX_AI_TILES);
+      expect(tiles[0]).toMatchObject({ top: 0, ownTop: 0 });
+      expect(tiles.at(-1)!.top + tiles.at(-1)!.height).toBe(h);
+      expect(tiles.at(-1)!.ownBottom).toBe(h);
+      for (let i = 1; i < tiles.length; i++) {
+        const [prev, tile] = [tiles[i - 1]!, tiles[i]!];
+        expect(tile.ownTop).toBe(prev.ownBottom);
+        // Neighbours overlap by at least 40% of a slice, so no product is cut in both.
+        expect(prev.top + prev.height - tile.top).toBeGreaterThanOrEqual(tile.height * 0.4 - 1);
+      }
+    }
+  });
+
+  it('keeps a product only from the slice that owns its rows', () => {
+    const tiles = planAiTiles(300, 1000);
+    const deal = (y: number) => ({ n: 'x', b: '', s: '', t: '', box: { x: 0.1, y, width: 0.3, height: 0.2 } });
+    // A product centred in the overlap of the first two slices, as each of them sees it.
+    const centre = (tiles[0]!.ownBottom + tiles[1]!.top) / 2;
+    const kept = tiles
+      .slice(0, 2)
+      .flatMap((tile) => keepOwnDeals([deal((centre - tile.top) / tile.height - 0.1)], tile, 1000));
+    expect(kept).toHaveLength(1);
+    expect(kept[0]!.box.y * 1000 + kept[0]!.box.height * 500).toBeCloseTo(centre, 3);
+  });
+
   it('tiles long flyers with overlap and covers the whole height', () => {
     expect(planTiles(1000, 1500)).toHaveLength(1);
     const tiles = planTiles(1000, 6000);
@@ -170,16 +200,18 @@ describe('AI reader', () => {
     deals: [
       { n: 'Tide Pods', p: 12.99, sv: 3, box: [100, 500, 300, 900] },
       { n: 'Bananas', p: 0.69, w: 0.5, box: [400, 100, 500, 300] },
-      { n: 'No price', box: [0, 0, 10, 10] },
+      { n: 'No price', t: '20% OFF', box: [0, 0, 80, 200] },
+      { n: 'Speck', box: [0, 0, 10, 10] },
       { n: 'Inverted box', p: 1, box: [500, 500, 100, 100] },
     ],
   });
 
   it('keeps only usable deals and applies the same price rules', () => {
     const items = itemsFromAiDeals(parseAiReply('```json\n' + reply + '\n```'));
-    expect(items.map((i) => i.name)).toEqual(['Tide Pods', 'Bananas']);
-    expect(items[0]).toMatchObject({ regularPrice: 15.99, flags: ['AI_READ'], needsReview: true, box: { x: 0.5, y: 0.1, width: 0.4, height: 0.2 } });
-    expect(items[1]).toMatchObject({ regularPrice: null, flags: ['AI_READ', 'PRICE_MISMATCH'] });
+    expect(items.map((i) => i.name)).toEqual(['No price', 'Tide Pods', 'Bananas']);
+    expect(items[0]).toMatchObject({ offerPrice: null, regularPrice: null, flags: ['AI_READ', 'NO_PRICE'], needsReview: true });
+    expect(items[1]).toMatchObject({ regularPrice: 15.99, flags: ['AI_READ'], needsReview: true, box: { x: 0.5, y: 0.1, width: 0.4, height: 0.2 } });
+    expect(items[2]).toMatchObject({ regularPrice: null, flags: ['AI_READ', 'PRICE_MISMATCH'] });
     expect(() => parseAiReply('not json')).toThrow('unreadable');
   });
 
@@ -191,7 +223,7 @@ describe('AI reader', () => {
       .mockResolvedValueOnce(new Response('quota', { status: 429 }))
       .mockResolvedValueOnce(new Response('API key not valid', { status: 400 }));
     vi.stubGlobal('fetch', fetchMock);
-    expect(await detectDeals(Buffer.from('x'))).toHaveLength(2);
+    expect(await detectDeals(Buffer.from('x'))).toHaveLength(3);
     const [url, init] = fetchMock.mock.calls[0]!;
     expect(url).not.toContain('test-only-key');
     expect(init.headers['x-goog-api-key']).toBe('test-only-key');

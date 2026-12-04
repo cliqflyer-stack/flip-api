@@ -78,10 +78,21 @@ describe('extraction routes', () => {
     ['negative price', () => apply({ items: [{ ...item, offerPrice: -1 }] })],
     ['box outside the flyer', () => apply({ items: [{ ...item, box: { ...item.box, x: 2 } }] })],
     ['unknown item field', () => apply({ items: [{ ...item, imageUrl: 'http://example.test' }] })],
+    ['missing item id', () => apply({ items: [{ ...item, itemId: undefined }] })],
+    ['missing offer price', () => apply({ items: [{ ...item, offerPrice: undefined }] })],
   ])('rejects %s with 400', async (_name, send) => {
     const res = await send();
     expect(res.statusCode).toBe(400);
     expect(res.json().error.code).toBe('VALIDATION_ERROR');
+  });
+
+  it('checks hand-drawn regions and empty prices before writing anything', async () => {
+    const unknown = await apply({ items: [{ ...item, itemId: 'i9' }] });
+    expect(unknown.statusCode).toBe(422);
+    expect(unknown.json().error.code).toBe('UNKNOWN_ITEM');
+    const regularOnly = await apply({ items: [{ ...item, itemId: null, offerPrice: null, regularPrice: 3 }] });
+    expect(regularOnly.statusCode).toBe(422);
+    expect(regularOnly.json().error.code).toBe('INVALID_PRICE');
   });
 
   it('does not leak internal errors', async () => {

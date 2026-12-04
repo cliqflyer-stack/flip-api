@@ -22,13 +22,14 @@ const applySchema = z
       .array(
         z
           .object({
-            itemId: z.string().min(1).max(20),
+            // null: a region the admin drew by hand rather than one the reader found.
+            itemId: z.string().min(1).max(20).nullable(),
             name: z.string().trim().min(1).max(200),
             brand: z.string().max(100).default(''),
             description: z.string().max(500).default(''),
             category: z.string().min(1).max(80).default('General'),
             unit: z.string().min(1).max(40).default('each'),
-            offerPrice: price,
+            offerPrice: price.nullable(),
             regularPrice: price.nullable().default(null),
             productId: z.string().max(100).nullable().default(null),
             box: z
