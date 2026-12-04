@@ -6,6 +6,7 @@ import { db } from '../db/index.js';
 import { users } from '../db/schema.js';
 import { readBearerToken, signToken } from '../services/auth.js';
 import { AUTH_RATE_LIMIT } from '../services/rate-limits.js';
+import { changeEmail } from '../services/account.js';
 
 const registerSchema = z.object({
   email: z.string().email(),
@@ -172,4 +173,53 @@ export async function authRoutes(fastify: FastifyInstance) {
       },
     });
   });
+
+  // Change the signed-in user's email. Requires the current password.
+  // The response carries a fresh token with the new email claim. Earlier tokens stay valid
+  // until they expire: every check reads the user by id from the database, never by email.
+  fastify.patch('/api/v1/auth/me/email', { config: { rateLimit: AUTH_RATE_LIMIT } }, async (req, reply) => {
+    const claims = readBearerToken(req.headers.authorization);
+    if (!claims) {
+      return reply.status(401).send({ error: 'Authentication required' });
+    }
+
+    const parseResult = changeEmailSchema.safeParse(req.body);
+    if (!parseResult.success) {
+      return reply.status(400).send({
+        error: parseResult.error.errors.map((e) => e.message).join(', '),
+      });
+    }
+
+    const { email, currentPassword } = parseResult.data;
+    const result = await changeEmail(claims.id, email, currentPassword);
+    if (!result.ok) {
+      const [status, error] = CHANGE_EMAIL_ERRORS[result.reason];
+      return reply.status(status).send({ error });
+    }
+
+    const token = signToken({ id: result.user.id, email: result.user.email, role: result.user.role });
+    return reply.send({ success: true, user: result.user, token });
+  });
 }
+
+const changeEmailSchema = z
+  .object({
+    email: z
+      .string({ required_error: 'Email is required' })
+      .trim()
+      .toLowerCase()
+      .max(254, 'Email is too long')
+      .email('Enter a valid email address'),
+    currentPassword: z
+      .string({ required_error: 'Current password is required' })
+      .min(1, 'Current password is required'),
+  })
+  .strict();
+
+// 403, not 401, for a wrong password: the session itself is still valid.
+const CHANGE_EMAIL_ERRORS = {
+  not_found: [401, 'User session expired or account deactivated'],
+  wrong_password: [403, 'Current password is incorrect.'],
+  unchanged: [400, 'The new email is the same as the current one.'],
+  taken: [409, 'An account with this email address already exists.'],
+} as const;

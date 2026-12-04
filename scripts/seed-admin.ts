@@ -5,7 +5,7 @@ import { db } from '../src/db/index.js';
 import { users } from '../src/db/schema.js';
 
 async function seedAdmin() {
-  const adminEmail = (process.env.ADMIN_EMAIL || 'admin@flip.local').trim().toLowerCase();
+  const adminEmail = (process.env.ADMIN_EMAIL || 'admin@theswippe.com').trim().toLowerCase();
   const adminPassword = process.env.ADMIN_PASSWORD || 'FlipAdmin2026!';
   const adminName = process.env.ADMIN_NAME || 'System Administrator';
 

@@ -102,6 +102,8 @@ const protectedRoutes: [method: 'POST' | 'PUT' | 'DELETE', route: string, status
   ['POST', '/api/v1/upload/crop', 200, { imageUrl: '/uploads/a.png', x: 0, y: 0, width: 1, height: 1 }],
 ];
 const publicWrites = ['/api/v1/auth/login', '/api/v1/auth/register'];
+// Writes any signed-in user may make on their own account; covered in account-email.test.ts.
+const selfServiceWrites = ['PATCH /api/v1/auth/me/email'];
 
 function request(
   method: 'POST' | 'PUT' | 'DELETE',
@@ -157,6 +159,7 @@ describe('admin-only routes', () => {
     const expected = [
       ...protectedRoutes.map(([method, route]) => `${method} ${route}`),
       ...publicWrites.map((route) => `POST ${route}`),
+      ...selfServiceWrites,
     ];
     expect([...registered].sort()).toEqual(expected.sort());
   });
