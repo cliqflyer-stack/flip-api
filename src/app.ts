@@ -15,6 +15,7 @@ import { uploadRoutes } from './routes/upload.js';
 import { authRoutes } from './routes/auth.js';
 import { searchRoutes } from './routes/search.js';
 import { fileRoutes } from './routes/files.js';
+import { placesRoutes } from './routes/places.js';
 import { getJwtSecret } from './services/auth.js';
 import { isS3Enabled, localUploadDir } from './services/storage.js';
 
@@ -94,6 +95,7 @@ export async function buildApp(options: AppOptions = {}): Promise<FastifyInstanc
   await fastify.register(uploadRoutes);
   await fastify.register(authRoutes);
   await fastify.register(searchRoutes);
+  await fastify.register(placesRoutes);
 
   // Root route
   fastify.get('/', async (_req, reply) => {
