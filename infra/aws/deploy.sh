@@ -23,8 +23,14 @@ git ls-files -co --exclude-standard -- package.json package-lock.json tsconfig.j
   COPYFILE_DISABLE=1 tar -czf "$archive" -T -
 aws s3 cp --only-show-errors "$archive" "s3://$bucket/deploy/api.tgz"
 
+# Runs on the instance, before the new code starts: apply pending SQL migrations from the archive
+# just uploaded (scripts/migrate.sh, psql only). The running release keeps serving meanwhile, so
+# migrations must be additive. If one fails, `set -e` stops here and nothing is deployed.
+migrate="rm -rf /tmp/migrate /tmp/migrate.tgz && mkdir -p /tmp/migrate && aws s3 cp --only-show-errors s3://$bucket/deploy/api.tgz /tmp/migrate.tgz && tar -xzf /tmp/migrate.tgz -C /tmp/migrate drizzle scripts/migrate.sh && MIGRATE_ENV_FILE=/etc/flip/api.env bash /tmp/migrate/scripts/migrate.sh && rm -rf /tmp/migrate /tmp/migrate.tgz"
+health="curl --fail --silent --show-error --retry 20 --retry-connrefused --retry-delay 3 http://localhost/health"
+
 command_id=$(aws ssm send-command --instance-ids "$instance" --document-name AWS-RunShellScript \
-  --parameters 'commands=["set -e","/opt/flip/deploy.sh","curl --fail --silent --show-error --retry 20 --retry-connrefused --retry-delay 3 http://localhost/health"],executionTimeout=["900"]' \
+  --parameters "commands=[\"set -e\",\"$migrate\",\"/opt/flip/deploy.sh\",\"$health\"],executionTimeout=[\"900\"]" \
   --query Command.CommandId --output text)
 status=Pending
 while [[ $status == Pending || $status == InProgress || $status == Delayed ]]; do

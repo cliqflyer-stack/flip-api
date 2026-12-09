@@ -1,7 +1,7 @@
 # Flip API on AWS (starter)
 
 Stack `flip-starter`, region `us-east-2`, CLI profile `thesnatchupp` (this account's
-policy blocks `us-east-1` and Textract). Render + Neon keep running separately.
+policy blocks `us-east-1` and Textract). The API runs only here; Render is no longer used.
 
 | Piece | What |
 | --- | --- |
@@ -60,9 +60,47 @@ Before deploying this version:
 1. Apply `drizzle/0003_flyer_extraction_jobs.sql` to the database (`deploy.sh` does not run
    migrations): `npx tsx scripts/apply-migration.ts drizzle/0003_flyer_extraction_jobs.sql`
 2. Grant `textract:DetectDocumentText`. The instance role in `template.yaml` has it after a stack
-   update (read the change set first, see below). Hosts outside AWS, such as Render, need
+   update (read the change set first, see below). A host outside AWS would need
    `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` for an IAM user limited to that action.
 3. Deploy the API before the admin: `POST /api/v1/flyers/auto-detect` is gone.
+
+## Database migrations (automatic on deploy)
+`deploy.sh` (and so the GitHub Actions deploy) runs `scripts/migrate.sh` on the instance after the
+code is uploaded and **before** the new code starts. It applies every `drizzle/NNNN_*.sql` not yet
+listed in the `schema_migrations` table, in filename order, and records each one. If a migration
+fails the deploy stops, the old release keeps running, and the error is printed in the job log.
+It needs `psql` on the instance (the stack's UserData installs `postgresql17`).
+
+Rules for a migration file:
+- Name `NNNN_description.sql`, one `BEGIN ... COMMIT`, never edited after it is merged.
+- Additive and safe to run twice (`IF NOT EXISTS`, `IF EXISTS`, `UPDATE ... WHERE` guards). The old
+  release serves traffic while it runs, so a column the old code needs must not be dropped or
+  renamed in the same release: expand, deploy, then contract in a later one.
+- CI applies all files to a fresh database and then again to confirm the second run is a no-op.
+
+The first automated run records `0002` to `0005` (re-applying them is harmless) and creates
+`schema_migrations`. To run by hand (for example before a hotfix), open an SSM session and:
+```bash
+sudo bash -c 'cd /opt/flip/app && MIGRATE_ENV_FILE=/etc/flip/api.env bash scripts/migrate.sh'
+```
+Neon is not migrated by the pipeline.
+
+## Accounts, sessions and password reset email
+Added with migration `drizzle/0005_auth_sessions.sql`, applied by the deploy as described above.
+`write-env.sh` rewrites `/etc/flip/api.env` on every deploy, so the new settings go in
+`/etc/flip/override.env` (it survives deploys), then `sudo systemctl restart flip-api`:
+
+| Variable | Value |
+| --- | --- |
+| `MAIL_FROM` | A verified SES sender, e.g. `Swippe <no-reply@theswippe.com>`. Unset in production means reset emails are not sent |
+| `SES_REGION` | `us-east-2` (this account's policy blocks `us-east-1`) |
+| `PUBLIC_BASE_URL` | `https://api.theswippe.com`. Required in production: without an https value no reset email is sent |
+| `GOOGLE_CLIENT_IDS` | Comma-separated OAuth client IDs (iOS, Android, web). Unset turns Google sign-in off |
+| `CORS_ALLOWLIST` | The admin and web app origins (the native app does not need CORS) |
+
+The instance role needs `ses:SendEmail` (in `template.yaml`; read the change set before updating
+the stack). SES starts in sandbox: verify the sending domain (DKIM records in GoDaddy) and request
+production access, or only verified recipients receive mail.
 
 ## Logs and shell
 ```bash

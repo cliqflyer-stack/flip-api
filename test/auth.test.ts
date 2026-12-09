@@ -101,9 +101,19 @@ const protectedRoutes: [method: 'POST' | 'PUT' | 'DELETE', route: string, status
   ['POST', '/api/v1/upload', 201],
   ['POST', '/api/v1/upload/crop', 200, { imageUrl: '/uploads/a.png', x: 0, y: 0, width: 1, height: 1 }],
 ];
-const publicWrites = ['/api/v1/auth/login', '/api/v1/auth/register'];
+// Unauthenticated by design: they check a credential, token or public lookup inside the handler.
+const publicWrites = [
+  '/api/v1/auth/login',
+  '/api/v1/auth/register',
+  '/api/v1/auth/google',
+  '/api/v1/auth/refresh',
+  '/api/v1/auth/logout',
+  '/api/v1/auth/forgot-password',
+  '/api/v1/auth/reset-password',
+  '/api/v1/locations/resolve',
+];
 // Writes any signed-in user may make on their own account; covered in account-email.test.ts.
-const selfServiceWrites = ['PATCH /api/v1/auth/me/email'];
+const selfServiceWrites = ['PATCH /api/v1/auth/me/email', 'PATCH /api/v1/auth/me/location'];
 
 function request(
   method: 'POST' | 'PUT' | 'DELETE',

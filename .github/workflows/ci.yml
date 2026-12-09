@@ -48,6 +48,12 @@ jobs:
       - run: npm test
         env:
           TEST_DATABASE_URL: postgresql://flip:flip@localhost:5432/flip
+      - name: Check the SQL migrations apply, and apply again as a no-op
+        run: |
+          ./scripts/migrate.sh
+          ./scripts/migrate.sh | grep -q "up to date"
+        env:
+          DATABASE_URL_UNPOOLED: postgresql://flip:flip@localhost:5432/flip
       - name: Smoke test the built server
         run: ./scripts/smoke-test.sh
         env:

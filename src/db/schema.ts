@@ -60,7 +60,7 @@ export const storeLocations = pgTable('store_locations', {
   /** Optional per-store overrides; null means "use the franchise default". */
   privacyPolicyUrl: text('privacy_policy_url'),
   termsUrl: text('terms_url'),
-});
+}, (t) => [index('store_locations_city_idx').on(t.city, t.province)]);
 
 export const flyers = pgTable('flyers', {
   id: text('id').primaryKey(),
@@ -196,15 +196,57 @@ export const deals = pgTable('deals', {
 export const users = pgTable('users', {
   id: text('id').primaryKey(),
   email: text('email').notNull().unique(),
-  passwordHash: text('password_hash').notNull(),
+  /** Null for accounts that only sign in with Google: password login is then refused. */
+  passwordHash: text('password_hash'),
   name: text('name').notNull(),
   role: text('role').notNull().default('user'), // 'admin' | 'user'
   phone: text('phone'),
   avatarUrl: text('avatar_url'),
   isActive: boolean('is_active').notNull().default(true),
+  /** Google account id (the `sub` claim); set once the account has signed in with Google. */
+  googleSub: text('google_sub').unique(),
+  emailVerifiedAt: timestamp('email_verified_at', { withTimezone: true }),
+  /** Slug of the city picked on the neighbourhood screen, e.g. `markham-on`. City only, never coordinates. */
+  preferredCityId: text('preferred_city_id'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
+
+/**
+ * Mobile sessions. Only a SHA-256 of the token is stored. Each rotation keeps the family id;
+ * presenting an already-used token revokes the whole family (it was stolen or replayed).
+ */
+export const refreshTokens = pgTable(
+  'refresh_tokens',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    tokenHash: text('token_hash').notNull().unique(),
+    familyId: text('family_id').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index('refresh_tokens_user_idx').on(t.userId), index('refresh_tokens_family_idx').on(t.familyId)],
+);
+
+/** Single-use password reset links. Only a SHA-256 of the token is stored. */
+export const passwordResetTokens = pgTable(
+  'password_reset_tokens',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    tokenHash: text('token_hash').notNull().unique(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    usedAt: timestamp('used_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index('password_reset_tokens_user_idx').on(t.userId, t.createdAt)],
+);
 
 // Relations
 export const storeLocationsRelations = relations(storeLocations, ({ one, many }) => ({

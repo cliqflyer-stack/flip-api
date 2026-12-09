@@ -4,3 +4,8 @@ export const UPLOAD_RATE_LIMIT = { max: 60, timeWindow: '1 minute' };
 export const SEARCH_RATE_LIMIT = { max: 60, timeWindow: '1 minute' };
 /** Google Places is billed per call; generous enough for typing in the store form. */
 export const PLACES_RATE_LIMIT = { max: 120, timeWindow: '1 minute' };
+/** Reset emails cost money and can be used to pester a user, so they are tightly limited. */
+export const FORGOT_PASSWORD_RATE_LIMIT = { max: 5, timeWindow: '1 hour' };
+export const RESET_PASSWORD_RATE_LIMIT = { max: 10, timeWindow: '1 hour' };
+/** Refresh is called silently by the app, so allow more than a login. */
+export const REFRESH_RATE_LIMIT = { max: 30, timeWindow: '1 minute' };

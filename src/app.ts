@@ -16,6 +16,7 @@ import { authRoutes } from './routes/auth.js';
 import { searchRoutes } from './routes/search.js';
 import { fileRoutes } from './routes/files.js';
 import { placesRoutes } from './routes/places.js';
+import { locationRoutes } from './routes/locations.js';
 import { getJwtSecret } from './services/auth.js';
 import { isS3Enabled, localUploadDir } from './services/storage.js';
 
@@ -96,6 +97,7 @@ export async function buildApp(options: AppOptions = {}): Promise<FastifyInstanc
   await fastify.register(authRoutes);
   await fastify.register(searchRoutes);
   await fastify.register(placesRoutes);
+  await fastify.register(locationRoutes);
 
   // Root route
   fastify.get('/', async (_req, reply) => {
@@ -106,6 +108,7 @@ export async function buildApp(options: AppOptions = {}): Promise<FastifyInstanc
       endpoints: {
         health: '/health',
         auth: '/api/v1/auth',
+        locations: '/api/v1/locations',
         merchants: '/api/v1/merchants',
         flyers: '/api/v1/flyers',
         products: '/api/v1/products',

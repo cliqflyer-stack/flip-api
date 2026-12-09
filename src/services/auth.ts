@@ -19,6 +19,18 @@ export function getJwtSecret(): string {
   return secret;
 }
 
+/** Lifetime of mobile access tokens. Clients renew them with a refresh token. */
+export const ACCESS_TOKEN_TTL_SECONDS = 15 * 60;
+
+/** Short-lived token for mobile sessions (see services/sessions.ts). */
+export function signAccessToken(claims: TokenClaims): string {
+  return jwt.sign({ ...claims, typ: 'access' }, getJwtSecret(), {
+    algorithm: 'HS256',
+    expiresIn: ACCESS_TOKEN_TTL_SECONDS,
+  });
+}
+
+/** Long-lived token kept for the admin portal, which has no refresh flow yet. */
 export function signToken(claims: TokenClaims): string {
   return jwt.sign(claims, getJwtSecret(), { algorithm: 'HS256', expiresIn: '30d' });
 }

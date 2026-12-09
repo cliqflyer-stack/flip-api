@@ -12,7 +12,7 @@ async function start() {
     },
   });
 
-  // Render and systemd stop the process with SIGTERM. An interrupted job is retried once
+  // systemd stops the process with SIGTERM on deploy. An interrupted job is retried once
   // its lease expires.
   for (const signal of ['SIGTERM', 'SIGINT'] as const) {
     process.once(signal, () => {
