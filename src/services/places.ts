@@ -194,3 +194,24 @@ export async function getPlaceDetails(placeId: string, sessionToken?: string): P
   });
   return toPlaceDetails(data as Parameters<typeof toPlaceDetails>[0]);
 }
+
+/**
+ * Turns a Canadian postal code into a point, for finding the nearest city. Only the point is
+ * returned; callers must not store it. Returns null when Google finds nothing.
+ */
+export async function geocodePostalCode(postalCode: string): Promise<{ latitude: number; longitude: number } | null> {
+  const data = (await callPlaces('/places:searchText', {
+    method: 'POST',
+    fieldMask: 'places.location',
+    body: JSON.stringify({
+      textQuery: `${postalCode}, Canada`,
+      regionCode: 'ca',
+      languageCode: 'en',
+      maxResultCount: 1,
+    }),
+  })) as { places?: Array<{ location?: { latitude?: number; longitude?: number } }> };
+
+  const loc = data.places?.[0]?.location;
+  if (typeof loc?.latitude !== 'number' || typeof loc?.longitude !== 'number') return null;
+  return { latitude: loc.latitude, longitude: loc.longitude };
+}

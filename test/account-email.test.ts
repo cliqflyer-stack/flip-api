@@ -89,6 +89,7 @@ describe('PATCH /api/v1/auth/me/email', () => {
       role: 'admin',
       phone: null,
       avatarUrl: null,
+      preferredCityId: null,
     });
     expect(JSON.stringify(body)).not.toContain('passwordHash');
     expect(JSON.stringify(body)).not.toContain(user.passwordHash);

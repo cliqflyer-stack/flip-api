@@ -10,6 +10,7 @@ export type PublicUser = {
   role: string;
   phone: string | null;
   avatarUrl: string | null;
+  preferredCityId: string | null;
 };
 
 export type ChangeEmailResult =
@@ -25,6 +26,7 @@ export function toPublicUser(user: typeof users.$inferSelect): PublicUser {
     role: user.role,
     phone: user.phone,
     avatarUrl: user.avatarUrl,
+    preferredCityId: user.preferredCityId ?? null,
   };
 }
 
@@ -49,7 +51,7 @@ export async function changeEmail(
   const user = await db.query.users.findFirst({ where: eq(users.id, userId) });
   if (!user || !user.isActive) return { ok: false, reason: 'not_found' };
 
-  if (!(await bcrypt.compare(currentPassword, user.passwordHash))) {
+  if (!user.passwordHash || !(await bcrypt.compare(currentPassword, user.passwordHash))) {
     return { ok: false, reason: 'wrong_password' };
   }
   if (user.email === newEmail) return { ok: false, reason: 'unchanged' };

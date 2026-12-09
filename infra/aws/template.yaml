@@ -287,6 +287,10 @@ Resources:
               - Effect: Allow
                 Action: textract:DetectDocumentText
                 Resource: '*' # Textract has no resource-level permissions
+              # Password reset emails. Narrow `Resource` to the verified identity ARN once it exists.
+              - Effect: Allow
+                Action: ses:SendEmail
+                Resource: '*'
               - Effect: Allow
                 Action: secretsmanager:GetSecretValue
                 Resource: !Ref DbSecret
