@@ -64,17 +64,29 @@ Before deploying this version:
    `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` for an IAM user limited to that action.
 3. Deploy the API before the admin: `POST /api/v1/flyers/auto-detect` is gone.
 
-## Accounts, sessions and password reset email
-Added with migration `drizzle/0005_auth_sessions.sql`. Run it **before** deploying the code:
-it only adds columns and tables, so the running release keeps working.
+## Database migrations (automatic on deploy)
+`deploy.sh` (and so the GitHub Actions deploy) runs `scripts/migrate.sh` on the instance after the
+code is uploaded and **before** the new code starts. It applies every `drizzle/NNNN_*.sql` not yet
+listed in the `schema_migrations` table, in filename order, and records each one. If a migration
+fails the deploy stops, the old release keeps running, and the error is printed in the job log.
+It needs `psql` on the instance (the stack's UserData installs `postgresql17`).
+
+Rules for a migration file:
+- Name `NNNN_description.sql`, one `BEGIN ... COMMIT`, never edited after it is merged.
+- Additive and safe to run twice (`IF NOT EXISTS`, `IF EXISTS`, `UPDATE ... WHERE` guards). The old
+  release serves traffic while it runs, so a column the old code needs must not be dropped or
+  renamed in the same release: expand, deploy, then contract in a later one.
+- CI applies all files to a fresh database and then again to confirm the second run is a no-op.
+
+The first automated run records `0002` to `0005` (re-applying them is harmless) and creates
+`schema_migrations`. To run by hand (for example before a hotfix), open an SSM session and:
 ```bash
-bucket=$(aws cloudformation describe-stacks --profile thesnatchupp --region us-east-2 --stack-name flip-starter \
-  --query "Stacks[0].Outputs[?OutputKey=='BucketName'].OutputValue" --output text)
-aws s3 cp --profile thesnatchupp --region us-east-2 drizzle/0005_auth_sessions.sql "s3://$bucket/deploy/0005_auth_sessions.sql"
-# then, in `aws ssm start-session` on the instance:
-sudo bash -c 'aws s3 cp s3://<BucketName>/deploy/0005_auth_sessions.sql /tmp/m.sql &&
-  cd /opt/flip/app && set -a && . /etc/flip/api.env && set +a && npx --no-install tsx scripts/apply-migration.ts /tmp/m.sql; rm -f /tmp/m.sql'
+sudo bash -c 'cd /opt/flip/app && MIGRATE_ENV_FILE=/etc/flip/api.env bash scripts/migrate.sh'
 ```
+Neon is not migrated by the pipeline.
+
+## Accounts, sessions and password reset email
+Added with migration `drizzle/0005_auth_sessions.sql`, applied by the deploy as described above.
 `write-env.sh` rewrites `/etc/flip/api.env` on every deploy, so the new settings go in
 `/etc/flip/override.env` (it survives deploys), then `sudo systemctl restart flip-api`:
 
