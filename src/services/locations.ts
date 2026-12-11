@@ -100,7 +100,7 @@ export async function findCity(id: string): Promise<City | undefined> {
   return (await listCities()).find((c) => c.id === id);
 }
 
-function haversineKm(aLat: number, aLng: number, bLat: number, bLng: number): number {
+export function haversineKm(aLat: number, aLng: number, bLat: number, bLng: number): number {
   const rad = (d: number) => (d * Math.PI) / 180;
   const dLat = rad(bLat - aLat);
   const dLng = rad(bLng - aLng);

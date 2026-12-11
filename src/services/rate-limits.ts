@@ -9,3 +9,5 @@ export const FORGOT_PASSWORD_RATE_LIMIT = { max: 5, timeWindow: '1 hour' };
 export const RESET_PASSWORD_RATE_LIMIT = { max: 10, timeWindow: '1 hour' };
 /** Refresh is called silently by the app, so allow more than a login. */
 export const REFRESH_RATE_LIMIT = { max: 30, timeWindow: '1 minute' };
+/** Each call may cost an AI request, so it is tighter than plain search. */
+export const AI_SEARCH_RATE_LIMIT = { max: 20, timeWindow: '1 minute' };
