@@ -14,6 +14,7 @@ import { statsRoutes } from './routes/stats.js';
 import { uploadRoutes } from './routes/upload.js';
 import { authRoutes } from './routes/auth.js';
 import { searchRoutes } from './routes/search.js';
+import { aiSearchRoutes } from './routes/ai-search.js';
 import { fileRoutes } from './routes/files.js';
 import { placesRoutes } from './routes/places.js';
 import { locationRoutes } from './routes/locations.js';
@@ -96,6 +97,7 @@ export async function buildApp(options: AppOptions = {}): Promise<FastifyInstanc
   await fastify.register(uploadRoutes);
   await fastify.register(authRoutes);
   await fastify.register(searchRoutes);
+  await fastify.register(aiSearchRoutes);
   await fastify.register(placesRoutes);
   await fastify.register(locationRoutes);
 

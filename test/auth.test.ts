@@ -111,6 +111,8 @@ const publicWrites = [
   '/api/v1/auth/forgot-password',
   '/api/v1/auth/reset-password',
   '/api/v1/locations/resolve',
+  // Read-only search; it only uses POST so the sentence stays out of URLs and logs.
+  '/api/v1/ai/search',
 ];
 // Writes any signed-in user may make on their own account; covered in account-email.test.ts.
 const selfServiceWrites = ['PATCH /api/v1/auth/me/email', 'PATCH /api/v1/auth/me/location'];
