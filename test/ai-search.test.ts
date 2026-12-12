@@ -15,7 +15,7 @@ vi.mock('../src/services/ai-search/match.js', async (importOriginal) => ({
 import { buildApp } from '../src/app.js';
 import { rankCandidates, scoreTerm } from '../src/services/ai-search/match.js';
 import { parseAiReply, parseShoppingRequest, resetParseState } from '../src/services/ai-search/parse.js';
-import { parseWithRules } from '../src/services/ai-search/rules.js';
+import { keywordsFrom, parseWithRules } from '../src/services/ai-search/rules.js';
 import { buildResponse } from '../src/services/ai-search/search.js';
 import type { Candidate, ShoppingItem } from '../src/services/ai-search/types.js';
 
@@ -76,6 +76,14 @@ describe('rule-based parser', () => {
 
   it('adds everyday synonyms as search terms', () => {
     expect(parseWithRules('coke')[0].terms).toEqual(['coke', 'coca-cola', 'coca cola']);
+  });
+});
+
+describe('words for the fallback search', () => {
+  it('keeps the words that could name a product and drops the rest of the sentence', () => {
+    expect(keywordsFrom('Hey, could you find something with chicken for tonight? Cheap deals near me.')).toEqual(['chicken']);
+    expect(keywordsFrom('Coca-Cola, coca-cola and 2% milk')).toEqual(['coca-cola', 'milk']);
+    expect(keywordsFrom('show me the best deals this week')).toEqual([]);
   });
 });
 
@@ -238,6 +246,17 @@ describe('POST /api/v1/ai/search', () => {
     expect(body).toMatchObject({ status: 'ok', engine: 'rules' });
     expect(body.matches[0]).toMatchObject({ priceCents: 589, currency: 'CAD', best: { merchantName: 'No Frills' } });
     expect(state.seen[0]).toEqual({ cityId: 'markham-on', merchantId: undefined });
+  });
+
+  it('falls back to single words when the sentence as a whole matches nothing', async () => {
+    state.rows = [[product({ name: 'Milk0 4 L', priceCents: 589 })]];
+    const res = await post({ query: 'something tasty with unicorns milk0', merchantId: 'm9' });
+    const body = res.json();
+    expect(body).toMatchObject({ status: 'ok', matchedBy: 'keywords', basket: null, shopOnlyAt: null, notFound: [] });
+    expect(body.items).toEqual([{ id: 'i1', label: 'Milk0' }]);
+    expect(body.matches[0]).toMatchObject({ priceCents: 589 });
+    // The store and city filters also apply to the word search.
+    expect(state.seen.at(-1)).toEqual({ cityId: undefined, merchantId: 'm9' });
   });
 
   it('returns 200 with a not-found list when nothing matches', async () => {

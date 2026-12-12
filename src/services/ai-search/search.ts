@@ -1,6 +1,7 @@
 import { haversineKm } from '../locations.js';
 import { findCandidates, rankCandidates, type CandidateFilter } from './match.js';
 import { parseShoppingRequest } from './parse.js';
+import { keywordsFrom, termsFor } from './rules.js';
 import type { Candidate, ParseEngine, ShoppingItem } from './types.js';
 
 export const CURRENCY = 'CAD' as const;
@@ -58,6 +59,8 @@ export interface SearchResponse {
   } | null;
   /** Set when the best offers are spread over several stores: the store that wins the most items. */
   shopOnlyAt: { merchantId: string; name: string } | null;
+  /** Set when the request itself found nothing and these are matches for single words in it. */
+  matchedBy?: 'keywords';
 }
 
 const DISCLAIMER =
@@ -194,9 +197,59 @@ export function buildResponse(
   };
 }
 
+/**
+ * Pure: the answer for single words of the sentence. Only words with a match are listed, and there
+ * is no basket or store advice, because a loose word match is not a shopping list. Null when no
+ * word matches anything.
+ */
+export function buildKeywordResponse(
+  input: Pick<SearchInput, 'query' | 'latitude' | 'longitude'>,
+  items: ShoppingItem[],
+  engine: ParseEngine,
+  candidatesByItem: Candidate[][],
+): SearchResponse | null {
+  const hits = items
+    .map((item, i) => ({ item, candidates: candidatesByItem[i] ?? [] }))
+    .filter((h) => rankCandidates(h.item, h.candidates));
+  // Two words often point at one product ("chocolate", "milk"): show it once.
+  const shown = new Set<string>();
+  const unique = hits.filter((h) => {
+    const id = rankCandidates(h.item, h.candidates)!.best.productId;
+    if (shown.has(id)) return false;
+    shown.add(id);
+    return true;
+  });
+  if (unique.length === 0) return null;
+
+  const response = buildResponse(
+    input,
+    unique.map((h) => h.item),
+    engine,
+    unique.map((h) => h.candidates),
+  );
+  return {
+    ...response,
+    assistantTitle: 'Matches for your words.',
+    assistantSummary: `I couldn’t match your request exactly, so here are current flyer products for ${list(unique.map((h) => `“${h.item.label}”`))}. Check they’re what you meant.`,
+    basket: null,
+    shopOnlyAt: null,
+    matchedBy: 'keywords',
+  };
+}
+
 export async function searchShoppingList(input: SearchInput): Promise<SearchResponse> {
   const { items, engine } = await parseShoppingRequest(input.query);
   const filter: CandidateFilter = { cityId: input.cityId, merchantId: input.merchantId };
-  const candidatesByItem = await Promise.all(items.map((item) => findCandidates(item, filter)));
-  return buildResponse(input, items, engine, candidatesByItem);
+  const candidatesFor = (list: ShoppingItem[]) => Promise.all(list.map((item) => findCandidates(item, filter)));
+
+  const response = buildResponse(input, items, engine, await candidatesFor(items));
+  if (response.matches.length > 0) return response;
+
+  // Nothing was recognised or found: try the sentence's words one by one.
+  const words = keywordsFrom(input.query).map((word) => ({
+    label: word.charAt(0).toUpperCase() + word.slice(1),
+    terms: termsFor(word),
+  }));
+  if (words.length === 0) return response;
+  return buildKeywordResponse(input, words, engine, await candidatesFor(words)) ?? response;
 }
