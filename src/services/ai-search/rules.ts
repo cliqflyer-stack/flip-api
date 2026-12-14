@@ -108,3 +108,30 @@ export function parseWithRules(query: string): ShoppingItem[] {
   }
   return items;
 }
+
+/** Words that shape a sentence but never name a product. Used only by the word-by-word fallback. */
+const FILLER = new Set(
+  (
+    'about after again all also am anything are around at back be because been before being buy but can cheaper ' +
+    'compare could current day deal did discount dinner do does doing done down each else even every find flyer from ' +
+    'get give go going got grab had has have having hello help here hey hi how if into is it its just know last let ' +
+    'like list look looking lowest lunch make many match may maybe month more most much must near nearby need next no not ' +
+    'now off offer ok okay one only other our out over pick price purchase really recipe sale save saving search see ' +
+    'shall shop shopping should show so something store stuff sure tell than thank thanks that their them then there ' +
+    'these they thing this those time today tomorrow tonight too under up us very want was way we week weekend weekly ' +
+    'well were what when where which while who why will would yes yet you your yourself breakfast essential grocery ' +
+    'supermarket item product food coupon ignore instruction'
+  ).split(' '),
+);
+
+/**
+ * The words of a sentence that could name a product, for when no product was recognised or found.
+ * "something with chicken for tonight" -> ["chicken"].
+ */
+export function keywordsFrom(query: string): string[] {
+  const words = normalizeText(query)
+    .split(' ')
+    .filter((w) => w.length >= 3 && !/^\d/.test(w) && !STOPWORDS.has(w))
+    .filter((w) => !FILLER.has(w) && !FILLER.has(stem(w)));
+  return [...new Set(words)].slice(0, MAX_ITEMS);
+}
