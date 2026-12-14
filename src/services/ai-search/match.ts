@@ -12,6 +12,7 @@ const MIN_SCORE = 0.5;
 /** Products scoring within this of the best are treated as the same thing and compared on price. */
 const SCORE_TOLERANCE = 0.15;
 const MAX_ALTERNATIVES = 3;
+const MAX_OTHERS = 8;
 
 const toCents = (value: string | null): number | null => {
   if (value == null) return null;
@@ -49,12 +50,18 @@ export interface RankedMatch {
   alternatives: Candidate[];
   /** How many stores were compared, the best one included. */
   compared: number;
+  /** Other products that fit just as well, such as another variety or size, cheapest first. */
+  others: Candidate[];
 }
 
+/** One product at one store, however many times its flyer shows it. */
+const listingKey = (c: Candidate) =>
+  [c.merchantId, normalizeText(`${c.brand} ${c.name}`), normalizeText(c.unit)].join('|');
+
 /**
- * Picks the lowest price among the products that fit the item equally well, and the cheapest
- * product of every other store as alternatives. Products without a price only win when nothing
- * else fits.
+ * Picks the lowest price among the products that fit the item equally well, the cheapest
+ * product of every other store as alternatives, and the remaining ones as others. Products
+ * without a price only win when nothing else fits.
  */
 export function rankCandidates(item: ShoppingItem, candidates: Candidate[]): RankedMatch | null {
   const scored = candidates
@@ -64,15 +71,15 @@ export function rankCandidates(item: ShoppingItem, candidates: Candidate[]): Ran
 
   const top = Math.max(...scored.map((s) => s.score));
   const close = scored.filter((s) => s.score >= top - SCORE_TOLERANCE);
-  const priced = close.filter((s) => s.c.priceCents != null);
-  const pool = priced.length > 0 ? priced : close;
-  pool.sort(
+  close.sort(
     (a, b) =>
       (a.c.priceCents ?? Infinity) - (b.c.priceCents ?? Infinity) ||
       b.score - a.score ||
       a.c.name.localeCompare(b.c.name) ||
       a.c.productId.localeCompare(b.c.productId),
   );
+  const priced = close.filter((s) => s.c.priceCents != null);
+  const pool = priced.length > 0 ? priced : close;
 
   const best = pool[0].c;
   const alternatives: Candidate[] = [];
@@ -83,7 +90,16 @@ export function rankCandidates(item: ShoppingItem, candidates: Candidate[]): Ran
     alternatives.push(c);
     if (alternatives.length === MAX_ALTERNATIVES) break;
   }
-  return { best, alternatives, compared: 1 + alternatives.length };
+  const listed = new Set([best, ...alternatives].map(listingKey));
+  const others: Candidate[] = [];
+  for (const { c } of close) {
+    if (others.length === MAX_OTHERS) break;
+    const key = listingKey(c);
+    if (listed.has(key)) continue;
+    listed.add(key);
+    others.push(c);
+  }
+  return { best, alternatives, compared: 1 + alternatives.length, others };
 }
 
 export interface CandidateFilter {

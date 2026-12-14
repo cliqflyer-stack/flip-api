@@ -3,6 +3,10 @@ import { ilike, or, and, eq, desc } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { products, hotspots, flyers, merchants, storeLocations } from '../db/schema.js';
 import { SEARCH_RATE_LIMIT } from '../services/rate-limits.js';
+import { searchCatalog } from '../services/catalog-search.js';
+import { z } from 'zod';
+
+const catalogSearchSchema = z.object({ query: z.string().trim().min(2).max(80) }).strict();
 
 export interface DealSearchResult {
   id: string; // product id or hotspot id
@@ -36,6 +40,18 @@ export interface DealSearchResult {
 }
 
 export async function searchRoutes(fastify: FastifyInstance) {
+  // Home screen search. POST keeps what people type out of URLs and access logs.
+  fastify.post('/api/v1/search', { config: { rateLimit: SEARCH_RATE_LIMIT } }, async (req, reply) => {
+    const parsed = catalogSearchSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return reply.status(400).send({
+        error: { code: 'INVALID_SEARCH', message: 'Search for 2 to 80 characters.', requestId: req.id },
+      });
+    }
+    const { query } = parsed.data;
+    return reply.send({ query, ...(await searchCatalog(query)) });
+  });
+
   fastify.get<{
     Querystring: {
       q?: string;

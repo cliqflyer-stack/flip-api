@@ -171,6 +171,18 @@ describe('matching and ranking', () => {
     expect(ranked.compared).toBe(ranked.alternatives.length + 1);
   });
 
+  it('keeps the other products that fit just as well, such as another variety in the same store', () => {
+    const at = { merchantId: 'a', merchantName: 'Mart', flyerId: 'f' };
+    const regular = product({ ...at, name: 'Tylenol Regular Strength Caplet', unit: '24s', priceCents: 199 });
+    const muscle = product({ ...at, name: 'Tylenol Muscle Aches Caplet', unit: '16s', priceCents: 199 });
+    const kids = product({ ...at, name: "Tylenol Children's", unit: '100ml', priceCents: 1077 });
+    const repeated = product({ ...at, name: regular.name, unit: '24s', priceCents: 199 });
+    const ranked = rankCandidates(item('Tylenol'), [kids, repeated, regular, muscle])!;
+    expect(ranked.best.productId).toBe(muscle.productId);
+    expect(ranked.alternatives).toEqual([]);
+    expect(ranked.others.map((c) => c.name)).toEqual([regular.name, kids.name]);
+  });
+
   it('prefers a better match over a cheaper loose one', () => {
     const exact = product({ name: 'Milk 2%', priceCents: 599 });
     const loose = product({ name: 'Chocolate bar', description: 'made with milk', priceCents: 99 });
@@ -205,6 +217,22 @@ describe('buildResponse', () => {
     expect(r.shopOnlyAt).toMatchObject({ name: 'FreshCo' });
     expect(r.matches[0].best.distanceKm).toBeGreaterThan(0);
     expect(r.matches[1].best.distanceKm).toBeNull();
+  });
+
+  it('lists the other matching products under the best one, each once across items', () => {
+    const at = { merchantId: 'a', merchantName: 'Mart', flyerId: 'f' };
+    const cheap = product({ ...at, name: 'Tylenol Regular', priceCents: 199 });
+    const dear = product({ ...at, name: 'Tylenol Rapid Release', priceCents: 1299 });
+    const one = buildResponse({ query: 'q' }, [item('Tylenol')], 'rules', [[dear, cheap]]);
+    expect(one.matches[0].product.id).toBe(cheap.productId);
+    expect(one.matches[0].others).toEqual([
+      expect.objectContaining({ priceCents: 1299, product: expect.objectContaining({ id: dear.productId }) }),
+    ]);
+    expect(one.assistantSummary).toContain('2 products');
+    expect(one.basket).toMatchObject({ itemCount: 1, totalCents: 199 });
+
+    const two = buildResponse({ query: 'q' }, [item('Tylenol'), item('Release')], 'rules', [[cheap, dear], [dear]]);
+    expect(two.matches.map((m) => m.others.length)).toEqual([0, 0]);
   });
 
   it('says so plainly when nothing is found or nothing was asked for', () => {

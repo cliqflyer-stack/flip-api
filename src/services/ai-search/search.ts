@@ -26,6 +26,14 @@ export interface Offer {
   validTo: string | null;
 }
 
+/** A further product that fits an item, shown under the best match. */
+export interface ProductOption {
+  product: ProductMatch['product'];
+  priceCents: number | null;
+  regularPriceCents: number | null;
+  offer: Offer;
+}
+
 export interface ProductMatch {
   itemId: string;
   label: string;
@@ -38,6 +46,8 @@ export interface ProductMatch {
   /** Stores compared, the best one included. */
   compared: number;
   isLowest: boolean;
+  /** Other current products that fit the item just as well, cheapest first. */
+  others: ProductOption[];
 }
 
 export interface SearchResponse {
@@ -90,6 +100,14 @@ function toOffer(c: Candidate, here: Pick<SearchInput, 'latitude' | 'longitude'>
   };
 }
 
+const toProduct = (c: Candidate): ProductMatch['product'] => ({
+  id: c.productId,
+  name: c.name,
+  brand: c.brand,
+  unit: c.unit,
+  imageUrl: c.imageUrl,
+});
+
 /** Pure: builds the response from parsed items and each item's candidate products. */
 export function buildResponse(
   input: Pick<SearchInput, 'query' | 'latitude' | 'longitude'>,
@@ -99,18 +117,23 @@ export function buildResponse(
 ): SearchResponse {
   const matches: ProductMatch[] = [];
   const notFound: SearchResponse['notFound'] = [];
+  const rankedByItem = items.map((item, i) => rankCandidates(item, candidatesByItem[i] ?? []));
+  // Each product is listed once, even when two items both fit it.
+  const listed = new Set(rankedByItem.flatMap((ranked) => (ranked ? [ranked.best.productId] : [])));
   items.forEach((item, i) => {
     const itemId = `i${i + 1}`;
-    const ranked = rankCandidates(item, candidatesByItem[i] ?? []);
+    const ranked = rankedByItem[i];
     if (!ranked) {
       notFound.push({ itemId, label: item.label });
       return;
     }
     const { best, alternatives, compared } = ranked;
+    const others = ranked.others.filter((c) => !listed.has(c.productId));
+    for (const c of others) listed.add(c.productId);
     matches.push({
       itemId,
       label: item.label,
-      product: { id: best.productId, name: best.name, brand: best.brand, unit: best.unit, imageUrl: best.imageUrl },
+      product: toProduct(best),
       priceCents: best.priceCents,
       regularPriceCents: best.regularPriceCents,
       currency: CURRENCY,
@@ -119,6 +142,12 @@ export function buildResponse(
       compared,
       isLowest:
         best.priceCents != null && alternatives.every((a) => a.priceCents == null || a.priceCents >= best.priceCents!),
+      others: others.map((c) => ({
+        product: toProduct(c),
+        priceCents: c.priceCents,
+        regularPriceCents: c.regularPriceCents,
+        offer: toOffer(c, input),
+      })),
     });
   });
 
@@ -153,7 +182,9 @@ export function buildResponse(
     shopOnlyAt = { merchantId, name: top.name };
   }
 
-  const flyerCount = new Set(matches.flatMap((m) => [m.best.flyerId, ...m.alternatives.map((a) => a.flyerId)])).size;
+  const flyerCount = new Set(
+    matches.flatMap((m) => [m.best, ...m.alternatives, ...m.others.map((o) => o.offer)].map((offer) => offer.flyerId)),
+  ).size;
   const missing = list(notFound.map((n) => n.label));
   const found = matches.length;
   const total = items.length;
@@ -176,8 +207,11 @@ export function buildResponse(
   } else {
     status = 'ok';
     assistantTitle = found === 1 ? 'Here’s your best match.' : `${WORDS[found] ?? found} finds, brought together.`;
+    const choices = found === 1 ? 1 + matches[0].others.length : 0;
     assistantSummary =
-      found === 1
+      choices > 1
+        ? `I found ${choices} products that match in ${plural(flyerCount, 'flyer')}, lowest price first. These are the current flyers, not every store.`
+        : found === 1
         ? `I found it in ${plural(flyerCount, 'flyer')}. This is the lowest price among the offers compared below, not every store.`
         : `I found all ${found} items across ${plural(flyerCount, 'flyer')}. These are the lowest prices among the offers compared below, not every store.`;
   }
