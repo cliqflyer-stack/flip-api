@@ -27,7 +27,7 @@ function matches(words: string[], ...columns: AnyColumn[]): SQL | undefined {
   return and(...words.map((word) => sql`${text} ilike ${`%${word}%`}`));
 }
 
-const isCurrent = (now: Date) =>
+export const isCurrent = (now: Date) =>
   and(
     eq(flyers.status, 'published'),
     or(isNull(flyers.validFrom), lte(flyers.validFrom, now)),

@@ -18,6 +18,7 @@ import { aiSearchRoutes } from './routes/ai-search.js';
 import { fileRoutes } from './routes/files.js';
 import { placesRoutes } from './routes/places.js';
 import { locationRoutes } from './routes/locations.js';
+import { shareRoutes } from './routes/share.js';
 import { getJwtSecret } from './services/auth.js';
 import { isS3Enabled, localUploadDir } from './services/storage.js';
 
@@ -100,6 +101,7 @@ export async function buildApp(options: AppOptions = {}): Promise<FastifyInstanc
   await fastify.register(aiSearchRoutes);
   await fastify.register(placesRoutes);
   await fastify.register(locationRoutes);
+  await fastify.register(shareRoutes);
 
   // Root route
   fastify.get('/', async (_req, reply) => {

@@ -117,6 +117,8 @@ export const products = pgTable('products', {
   upc: text('upc'),
   options: jsonb('options').$type<ProductOption[]>().default([]).notNull(),
   imageUrl: text('image_url').notNull(),
+  /** Third-party web page for this product (http/https only). Null: shoppers get "Share Deal". */
+  webUrl: text('web_url'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });
 
