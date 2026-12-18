@@ -114,9 +114,24 @@ const publicWrites = [
   // Read-only search; it only uses POST so the sentence stays out of URLs and logs.
   '/api/v1/ai/search',
   '/api/v1/search',
+  '/api/v1/search/offers',
+  // Read-only product lookup for a shopping list kept on the phone.
+  '/api/v1/list/preview',
 ];
-// Writes any signed-in user may make on their own account; covered in account-email.test.ts.
-const selfServiceWrites = ['PATCH /api/v1/auth/me/email', 'PATCH /api/v1/auth/me/location'];
+// Writes any signed-in user may make on their own account; covered in account-email.test.ts and
+// lists.integration.test.ts.
+const selfServiceWrites = [
+  'PATCH /api/v1/auth/me/email',
+  'PATCH /api/v1/auth/me/location',
+  'PUT /api/v1/me/list/:productId',
+  'PATCH /api/v1/me/list/:productId',
+  'DELETE /api/v1/me/list/:productId',
+  'POST /api/v1/me/list/merge',
+  'POST /api/v1/me/watchlist',
+  'PATCH /api/v1/me/watchlist/:id',
+  'DELETE /api/v1/me/watchlist/:id',
+  'PUT /api/v1/me/push-device',
+];
 
 function request(
   method: 'POST' | 'PUT' | 'DELETE',

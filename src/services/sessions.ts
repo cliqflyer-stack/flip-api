@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import { and, eq, gt, isNull } from 'drizzle-orm';
 import { db } from '../db/index.js';
-import { refreshTokens, users } from '../db/schema.js';
+import { pushDevices, refreshTokens, users } from '../db/schema.js';
 import { ACCESS_TOKEN_TTL_SECONDS, signAccessToken } from './auth.js';
 import { PublicUser, toPublicUser } from './account.js';
 
@@ -41,7 +41,7 @@ export async function issueSession(
     expiresAt: new Date(Date.now() + REFRESH_TOKEN_TTL_MS),
   });
   return {
-    token: signAccessToken({ id: user.id, email: user.email, role: user.role }),
+    token: signAccessToken({ id: user.id, email: user.email, role: user.role, fid: familyId }),
     refreshToken,
     expiresIn: ACCESS_TOKEN_TTL_SECONDS,
   };
@@ -78,7 +78,9 @@ export async function rotateSession(presented: string): Promise<RotateResult> {
   return { ok: true, user: toPublicUser(user), session: await issueSession(user, claimed.familyId) };
 }
 
+/** Ends one session. Its phone stops getting price alerts, which may be about to change hands. */
 export async function revokeFamily(familyId: string): Promise<void> {
+  await db.delete(pushDevices).where(eq(pushDevices.familyId, familyId));
   await db
     .update(refreshTokens)
     .set({ revokedAt: new Date() })
@@ -87,6 +89,7 @@ export async function revokeFamily(familyId: string): Promise<void> {
 
 /** Signs a user out everywhere (used after a password reset). */
 export async function revokeAllSessions(userId: string): Promise<void> {
+  await db.delete(pushDevices).where(eq(pushDevices.userId, userId));
   await db
     .update(refreshTokens)
     .set({ revokedAt: new Date() })

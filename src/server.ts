@@ -2,6 +2,7 @@ import * as dotenv from 'dotenv';
 
 import { buildApp } from './app.js';
 import { extractionWorker } from './services/extraction/worker.js';
+import { priceAlertWorker } from './services/price-watch/worker.js';
 
 dotenv.config();
 
@@ -18,7 +19,7 @@ async function start() {
     process.once(signal, () => {
       const forced = setTimeout(() => process.exit(0), 10_000);
       forced.unref();
-      Promise.all([extractionWorker.stop(), fastify.close()])
+      Promise.all([extractionWorker.stop(), priceAlertWorker.stop(), fastify.close()])
         .catch((err) => fastify.log.error(err))
         .finally(() => process.exit(0));
     });
@@ -31,6 +32,7 @@ async function start() {
     await fastify.listen({ port, host });
     console.log(`🚀 Flip API Server listening on http://${host}:${port}`);
     extractionWorker.start(fastify.log);
+    priceAlertWorker.start(fastify.log);
   } catch (err) {
     fastify.log.error(err);
     process.exit(1);

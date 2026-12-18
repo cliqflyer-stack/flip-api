@@ -3,11 +3,23 @@ import { eq } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import { db } from '../db/index.js';
 import { users } from '../db/schema.js';
+import { sendError } from './http-errors.js';
+
+declare module 'fastify' {
+  interface FastifyRequest {
+    /** The signed-in user, on routes guarded by requireUser. Empty everywhere else. */
+    userId: string;
+    /** The session the access token belongs to; null for tokens issued before it was recorded. */
+    sessionFamilyId: string | null;
+  }
+}
 
 export interface TokenClaims {
   id: string;
   email: string;
   role: string;
+  /** Session (refresh-token family) the token was issued for. Mobile access tokens only. */
+  fid?: string;
 }
 
 // Read lazily: dotenv may run after this module is imported. There is deliberately no fallback.
@@ -67,4 +79,20 @@ export async function requireAdmin(req: FastifyRequest, reply: FastifyReply) {
   if (user.role !== 'admin') {
     return reply.status(403).send({ error: 'Administrator access required' });
   }
+}
+
+/**
+ * Route guard for a shopper's own data. Use as `preParsing`, like requireAdmin. It sets
+ * `req.userId`, the only user id these routes may filter by.
+ */
+export async function requireUser(req: FastifyRequest, reply: FastifyReply) {
+  const claims = readBearerToken(req.headers.authorization);
+  if (!claims) return sendError(reply, 401, 'UNAUTHENTICATED', 'Please sign in to continue.');
+
+  const user = await db.query.users.findFirst({ where: eq(users.id, claims.id) });
+  if (!user || !user.isActive) {
+    return sendError(reply, 401, 'SESSION_EXPIRED', 'Your session has expired. Please sign in again.');
+  }
+  req.userId = user.id;
+  req.sessionFamilyId = claims.fid ?? null;
 }

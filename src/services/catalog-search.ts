@@ -22,7 +22,7 @@ export function searchWords(query: string): string[] {
 }
 
 /** Every word must appear somewhere in the joined columns, so "childrens" finds "Children's". */
-function matches(words: string[], ...columns: AnyColumn[]): SQL | undefined {
+export function matches(words: string[], ...columns: AnyColumn[]): SQL | undefined {
   const text = sql`replace(replace(concat_ws(' ', ${sql.join(columns, sql`, `)}), '''', ''), '’', '')`;
   return and(...words.map((word) => sql`${text} ilike ${`%${word}%`}`));
 }
@@ -87,7 +87,8 @@ export async function searchCatalog(query: string, now = new Date()) {
         name: products.name,
         brand: products.brand,
         unit: products.unit,
-        price: sql<string | null>`coalesce(${hotspots.priceOverride}, ${products.offerPrice}, ${products.regularPrice})`,
+        // The same price as the flyer's product sheet, the shopping list and the deal pages.
+        price: sql<string | null>`coalesce(${products.offerPrice}, ${products.regularPrice})`,
         imageUrl: products.imageUrl,
         merchantName: merchants.name,
       })
@@ -97,7 +98,7 @@ export async function searchCatalog(query: string, now = new Date()) {
       .innerJoin(merchants, eq(flyers.merchantId, merchants.id))
       .where(and(isCurrent(now), matches(words, products.brand, products.name)))
       // Cheapest first; Postgres sorts missing prices last.
-      .orderBy(sql`coalesce(${hotspots.priceOverride}, ${products.offerPrice}, ${products.regularPrice})`, asc(products.name))
+      .orderBy(sql`coalesce(${products.offerPrice}, ${products.regularPrice})`, asc(products.name))
       // A product can have several hotspots on one flyer, so read extra before removing repeats.
       .limit(CATALOG_LIMITS.products * 3),
   ]);

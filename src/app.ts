@@ -14,11 +14,15 @@ import { statsRoutes } from './routes/stats.js';
 import { uploadRoutes } from './routes/upload.js';
 import { authRoutes } from './routes/auth.js';
 import { searchRoutes } from './routes/search.js';
+import { offerRoutes } from './routes/offers.js';
 import { aiSearchRoutes } from './routes/ai-search.js';
 import { fileRoutes } from './routes/files.js';
 import { placesRoutes } from './routes/places.js';
 import { locationRoutes } from './routes/locations.js';
 import { shareRoutes } from './routes/share.js';
+import { shoppingListRoutes } from './routes/shopping-list.js';
+import { watchlistRoutes } from './routes/watchlist.js';
+import { pushDeviceRoutes } from './routes/push-devices.js';
 import { getJwtSecret } from './services/auth.js';
 import { isS3Enabled, localUploadDir } from './services/storage.js';
 
@@ -56,9 +60,13 @@ export async function buildApp(options: AppOptions = {}): Promise<FastifyInstanc
   const allowlist = process.env.CORS_ALLOWLIST?.split(',').map((o) => o.trim()).filter(Boolean);
   await fastify.register(cors, {
     origin: allowlist?.length ? allowlist : true,
-    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     credentials: true,
   });
+
+  // Filled in by requireUser.
+  fastify.decorateRequest('userId', '');
+  fastify.decorateRequest('sessionFamilyId', null);
 
   // Only routes that set `config.rateLimit` are limited. Must be registered before them.
   await fastify.register(rateLimit, {
@@ -98,10 +106,14 @@ export async function buildApp(options: AppOptions = {}): Promise<FastifyInstanc
   await fastify.register(uploadRoutes);
   await fastify.register(authRoutes);
   await fastify.register(searchRoutes);
+  await fastify.register(offerRoutes);
   await fastify.register(aiSearchRoutes);
   await fastify.register(placesRoutes);
   await fastify.register(locationRoutes);
   await fastify.register(shareRoutes);
+  await fastify.register(shoppingListRoutes);
+  await fastify.register(watchlistRoutes);
+  await fastify.register(pushDeviceRoutes);
 
   // Root route
   fastify.get('/', async (_req, reply) => {
