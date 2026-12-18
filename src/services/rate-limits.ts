@@ -2,6 +2,8 @@
 export const AUTH_RATE_LIMIT = { max: 10, timeWindow: '1 minute' };
 export const UPLOAD_RATE_LIMIT = { max: 60, timeWindow: '1 minute' };
 export const SEARCH_RATE_LIMIT = { max: 60, timeWindow: '1 minute' };
+/** Shared deal pages are public and a popular link can be opened by many people behind one address. */
+export const SHARE_PAGE_RATE_LIMIT = { max: 120, timeWindow: '1 minute' };
 /** Google Places is billed per call; generous enough for typing in the store form. */
 export const PLACES_RATE_LIMIT = { max: 120, timeWindow: '1 minute' };
 /** Reset emails cost money and can be used to pester a user, so they are tightly limited. */
@@ -11,3 +13,5 @@ export const RESET_PASSWORD_RATE_LIMIT = { max: 10, timeWindow: '1 hour' };
 export const REFRESH_RATE_LIMIT = { max: 30, timeWindow: '1 minute' };
 /** Each call may cost an AI request, so it is tighter than plain search. */
 export const AI_SEARCH_RATE_LIMIT = { max: 20, timeWindow: '1 minute' };
+/** A shopper's own lists: one call per tap on a circle, checkbox or quantity button. */
+export const LIST_RATE_LIMIT = { max: 240, timeWindow: '1 minute' };

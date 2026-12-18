@@ -6,6 +6,8 @@ import {
   doublePrecision,
   integer,
   boolean,
+  check,
+  primaryKey,
   uuid,
   jsonb,
   index,
@@ -117,6 +119,8 @@ export const products = pgTable('products', {
   upc: text('upc'),
   options: jsonb('options').$type<ProductOption[]>().default([]).notNull(),
   imageUrl: text('image_url').notNull(),
+  /** Third-party web page for this product (http/https only). Null: shoppers get "Share Deal". */
+  webUrl: text('web_url'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });
 
@@ -137,7 +141,7 @@ export const hotspots = pgTable('hotspots', {
   titleOverride: text('title_override'),
   priceOverride: numeric('price_override', { precision: 10, scale: 2 }),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
-});
+}, (t) => [index('hotspots_flyer_idx').on(t.flyerId), index('hotspots_product_idx').on(t.productId)]);
 
 export type ExtractionStatus = 'queued' | 'processing' | 'ready' | 'applied' | 'failed';
 
@@ -246,6 +250,122 @@ export const passwordResetTokens = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (t) => [index('password_reset_tokens_user_idx').on(t.userId, t.createdAt)],
+);
+
+export type ListSource = 'flyer' | 'ai';
+
+/**
+ * One row per product on a shopper's list. `productId` is deliberately not a foreign key: weekly
+ * flyers get deleted, and the item must survive that. The copied columns are what is shown then.
+ */
+export const shoppingListItems = pgTable(
+  'shopping_list_items',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    productId: text('product_id').notNull(),
+    quantity: integer('quantity').default(1).notNull(),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+    source: text('source').$type<ListSource>().default('flyer').notNull(),
+    flyerId: text('flyer_id'),
+    merchantId: text('merchant_id'),
+    merchantName: text('merchant_name').notNull(),
+    name: text('name').notNull(),
+    brand: text('brand').notNull().default(''),
+    unit: text('unit'),
+    imageUrl: text('image_url').notNull(),
+    priceCents: integer('price_cents'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    primaryKey({ name: 'shopping_list_items_pk', columns: [t.userId, t.productId] }),
+    check('shopping_list_items_quantity_check', sql`${t.quantity} between 1 and 99`),
+  ],
+);
+
+/**
+ * A product whose price a shopper follows at one chain. Each flyer creates new product rows, so a
+ * watch is tied to `matchKey` (see services/price-watch/match.ts), not to a product id.
+ */
+export const priceWatches = pgTable(
+  'price_watches',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    merchantId: text('merchant_id')
+      .notNull()
+      .references(() => merchants.id, { onDelete: 'cascade' }),
+    matchKey: text('match_key').notNull(),
+    upc: text('upc'),
+    /** The product the watch was started from. It may have been deleted since. */
+    productId: text('product_id').notNull(),
+    flyerId: text('flyer_id'),
+    name: text('name').notNull(),
+    unit: text('unit'),
+    imageUrl: text('image_url').notNull(),
+    /** The price when the watch was added. */
+    baselineCents: integer('baseline_cents').notNull(),
+    notify: boolean('notify').default(false).notNull(),
+    /** The lowest price already announced; null again once the price is back at the baseline. */
+    lastNotifiedCents: integer('last_notified_cents'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex('price_watches_user_product_idx').on(t.userId, t.merchantId, t.matchKey),
+    index('price_watches_merchant_idx').on(t.merchantId),
+  ],
+);
+
+/** Phones that receive price alerts. Tied to a session, so signing out stops them. */
+export const pushDevices = pgTable(
+  'push_devices',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    token: text('token').notNull().unique(),
+    platform: text('platform').$type<'ios' | 'android'>().notNull(),
+    /** refresh_tokens.family_id of the session that registered it. */
+    familyId: text('family_id').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index('push_devices_user_idx').on(t.userId), index('push_devices_family_idx').on(t.familyId)],
+);
+
+export type AlertStatus = 'pending' | 'sending' | 'sent' | 'delivered' | 'failed' | 'cancelled';
+
+/** Send queue for price alerts: one row per price drop and phone. */
+export const priceAlerts = pgTable(
+  'price_alerts',
+  {
+    id: text('id').primaryKey(),
+    watchId: text('watch_id')
+      .notNull()
+      .references(() => priceWatches.id, { onDelete: 'cascade' }),
+    deviceId: text('device_id')
+      .notNull()
+      .references(() => pushDevices.id, { onDelete: 'cascade' }),
+    priceCents: integer('price_cents').notNull(),
+    productId: text('product_id').notNull(),
+    flyerId: text('flyer_id').notNull(),
+    status: text('status').$type<AlertStatus>().default('pending').notNull(),
+    attempts: integer('attempts').default(0).notNull(),
+    /** Expo's ticket, used to read the delivery receipt later. */
+    ticketId: text('ticket_id'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index('price_alerts_status_idx').on(t.status, t.updatedAt),
+    index('price_alerts_watch_idx').on(t.watchId),
+    index('price_alerts_device_idx').on(t.deviceId),
+  ],
 );
 
 // Relations

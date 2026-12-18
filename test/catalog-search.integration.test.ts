@@ -103,9 +103,9 @@ describe.skipIf(!local)('POST /api/v1/search (Postgres)', async () => {
     expect(ids((await search('markham')).stores)).toEqual(['sl_nf']);
   });
 
-  it('returns each product once, only when a current flyer shows it, at the flyer price', async () => {
+  it('returns each product once, only when a current flyer shows it, at the price the list uses', async () => {
     const body = await search('cola');
-    expect(body.products).toMatchObject([{ id: 'cola', flyerId: 'current', price: 4.5 }]);
+    expect(body.products).toMatchObject([{ id: 'cola', flyerId: 'current', price: 5 }]);
   });
 
   it('ignores apostrophes and treats wildcards as text', async () => {

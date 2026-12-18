@@ -5,6 +5,23 @@ import { products } from '../db/schema.js';
 import { z } from 'zod';
 import { requireAdmin } from '../services/auth.js';
 
+/**
+ * A third-party page for the product. The apps open whatever is stored here, so only web
+ * addresses are accepted (never javascript:, data: or app schemes). Empty means none.
+ * The server never fetches it.
+ */
+const webUrlSchema = z.preprocess(
+  (value) => (typeof value === 'string' && value.trim() === '' ? null : value),
+  z
+    .string()
+    .trim()
+    .max(2048)
+    .url()
+    .refine((url) => /^https?:\/\//i.test(url), 'webUrl must start with http:// or https://')
+    .nullable()
+    .optional(),
+);
+
 const productSchema = z.object({
   id: z.string().optional(),
   merchantId: z.string().optional().nullable(),
@@ -23,6 +40,11 @@ const productSchema = z.object({
     .default([]),
   flyerId: z.string().optional().nullable(),
   imageUrl: z.string().min(1),
+  webUrl: webUrlSchema,
+});
+
+const invalidProduct = (error: z.ZodError) => ({
+  error: error.issues.map((issue) => `${issue.path.join('.') || 'body'}: ${issue.message}`).join('; '),
 });
 
 export async function productRoutes(fastify: FastifyInstance) {
@@ -83,7 +105,9 @@ export async function productRoutes(fastify: FastifyInstance) {
 
   // Create product
   fastify.post('/api/v1/products', { preParsing: requireAdmin }, async (req, reply) => {
-    const parsed = productSchema.parse(req.body);
+    const result = productSchema.safeParse(req.body);
+    if (!result.success) return reply.status(400).send(invalidProduct(result.error));
+    const parsed = result.data;
     const id = parsed.id || `prod_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const [inserted] = await db
       .insert(products)
@@ -97,7 +121,9 @@ export async function productRoutes(fastify: FastifyInstance) {
 
   // Update product
   fastify.put<{ Params: { id: string } }>('/api/v1/products/:id', { preParsing: requireAdmin }, async (req, reply) => {
-    const parsed = productSchema.partial().parse(req.body);
+    const result = productSchema.partial().safeParse(req.body);
+    if (!result.success) return reply.status(400).send(invalidProduct(result.error));
+    const parsed = result.data;
     const [updated] = await db
       .update(products)
       .set(parsed)
