@@ -21,6 +21,7 @@ import { placesRoutes } from './routes/places.js';
 import { locationRoutes } from './routes/locations.js';
 import { shareRoutes } from './routes/share.js';
 import { shoppingListRoutes } from './routes/shopping-list.js';
+import { searchHistoryRoutes } from './routes/search-history.js';
 import { watchlistRoutes } from './routes/watchlist.js';
 import { pushDeviceRoutes } from './routes/push-devices.js';
 import { getJwtSecret } from './services/auth.js';
@@ -112,6 +113,7 @@ export async function buildApp(options: AppOptions = {}): Promise<FastifyInstanc
   await fastify.register(locationRoutes);
   await fastify.register(shareRoutes);
   await fastify.register(shoppingListRoutes);
+  await fastify.register(searchHistoryRoutes);
   await fastify.register(watchlistRoutes);
   await fastify.register(pushDeviceRoutes);
 

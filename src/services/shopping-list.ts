@@ -1,10 +1,14 @@
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
-import { shoppingListItems as items, users, type ListSource } from '../db/schema.js';
+import { merchants, shoppingListItems as items, users, type ListSource } from '../db/schema.js';
 import { CURRENCY, findListedProducts, type ListedProduct, type OfferStatus } from './list-products.js';
 
 export const MAX_LIST_ITEMS = 200;
 export const MAX_QUANTITY = 99;
+export const MAX_CUSTOM_NAME = 100;
+
+/** Made by the app, so an item that is sent twice is stored once. */
+export const CUSTOM_ID_RE = /^custom_[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 export interface ListProduct {
   productId: string;
@@ -28,16 +32,21 @@ export interface ListItem extends ListProduct {
   addedAt: string;
 }
 
-export interface GuestItem {
+export type ProductSource = Exclude<ListSource, 'custom'>;
+
+interface GuestBase {
   productId: string;
   quantity: number;
   completed: boolean;
-  source: ListSource;
 }
+
+export type GuestItem =
+  | (GuestBase & { source: ProductSource })
+  | (GuestBase & { source: 'custom'; name: string; merchantId: string | null });
 
 type Row = typeof items.$inferSelect;
 
-const describe = (p: ListedProduct): ListProduct => ({
+export const describeProduct = (p: ListedProduct): ListProduct => ({
   productId: p.productId,
   flyerId: p.flyerId,
   merchantId: p.merchantId,
@@ -55,7 +64,7 @@ const describe = (p: ListedProduct): ListProduct => ({
 /** The live product when it still exists, else what was copied when it was added. */
 function toItem(row: Row, live: ListedProduct | undefined): ListItem {
   const product: ListProduct = live
-    ? describe(live)
+    ? describeProduct(live)
     : {
         productId: row.productId,
         flyerId: null,
@@ -68,7 +77,8 @@ function toItem(row: Row, live: ListedProduct | undefined): ListItem {
         imageUrl: row.imageUrl,
         priceCents: row.priceCents,
         currency: CURRENCY,
-        offerStatus: 'ended',
+        // A typed item is no offer, so it has none that could end.
+        offerStatus: row.source === 'custom' ? 'current' : 'ended',
       };
   return {
     ...product,
@@ -90,6 +100,29 @@ const snapshot = (p: ListedProduct) => ({
   priceCents: p.priceCents,
 });
 
+const customSnapshot = (name: string, store: Store | undefined) => ({
+  // Without a store the item belongs to the shopper's own list.
+  merchantId: store?.id ?? null,
+  merchantName: store?.name ?? '',
+  name,
+  imageUrl: '',
+});
+
+interface Store {
+  id: string;
+  name: string;
+}
+
+async function findStores(ids: (string | null)[]): Promise<Map<string, Store>> {
+  const wanted = [...new Set(ids.filter((id) => id !== null))];
+  if (wanted.length === 0) return new Map();
+  const rows = await db
+    .select({ id: merchants.id, name: merchants.name })
+    .from(merchants)
+    .where(inArray(merchants.id, wanted));
+  return new Map(rows.map((row) => [row.id, row]));
+}
+
 const owned = (userId: string, productId: string) => and(eq(items.userId, userId), eq(items.productId, productId));
 
 export async function getList(userId: string): Promise<ListItem[]> {
@@ -99,48 +132,68 @@ export async function getList(userId: string): Promise<ListItem[]> {
     .where(eq(items.userId, userId))
     .orderBy(asc(items.createdAt), asc(items.productId))
     .limit(MAX_LIST_ITEMS);
-  const live = await findListedProducts(rows.map((r) => r.productId));
+  const live = await findListedProducts(rows.filter((r) => r.source !== 'custom').map((r) => r.productId));
   return rows.map((row) => toItem(row, live.get(row.productId)));
 }
 
 /** Current details of products on a list that is kept on the device. Unknown ids are left out. */
 export async function previewProducts(productIds: string[]): Promise<ListProduct[]> {
-  return [...(await findListedProducts(productIds)).values()].map(describe);
+  return [...(await findListedProducts(productIds)).values()].map(describeProduct);
 }
 
 export type PutResult = { ok: true; item: ListItem } | { ok: false; reason: 'unknown_product' | 'list_full' };
+
+type NewRow = Omit<typeof items.$inferInsert, 'userId' | 'productId' | 'quantity'>;
 
 /** Adds a product. When it is already listed, only a quantity that was sent is changed. */
 export async function putItem(
   userId: string,
   productId: string,
-  input: { quantity?: number; source?: ListSource },
+  input: { quantity?: number; source?: ProductSource },
 ): Promise<PutResult> {
   const product = (await findListedProducts([productId])).get(productId);
+  const values = product && { source: input.source ?? 'flyer', ...snapshot(product) };
+  return putRow(userId, productId, input.quantity, values, product);
+}
+
+/**
+ * Adds something the shopper typed, under a store or on their own list. A store that no longer
+ * exists is not worth losing the item over: it then goes on their own list.
+ */
+export async function putCustomItem(
+  userId: string,
+  id: string,
+  input: { name: string; merchantId: string | null; quantity?: number },
+): Promise<PutResult> {
+  const store = [...(await findStores([input.merchantId])).values()][0];
+  return putRow(userId, id, input.quantity, { source: 'custom', ...customSnapshot(input.name, store) }, undefined);
+}
+
+async function putRow(
+  userId: string,
+  productId: string,
+  quantity: number | undefined,
+  values: NewRow | undefined,
+  product: ListedProduct | undefined,
+): Promise<PutResult> {
   return db.transaction(async (tx) => {
     // One change to a user's list at a time, so the size limit holds.
     await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('update');
     const [existing] = await tx.select().from(items).where(owned(userId, productId));
     if (existing) {
-      if (input.quantity === undefined) return { ok: true, item: toItem(existing, product) };
+      if (quantity === undefined) return { ok: true, item: toItem(existing, product) };
       const [row] = await tx
         .update(items)
-        .set({ quantity: input.quantity, updatedAt: new Date() })
+        .set({ quantity, updatedAt: new Date() })
         .where(owned(userId, productId))
         .returning();
       return { ok: true, item: toItem(row!, product) };
     }
-    if (!product) return { ok: false, reason: 'unknown_product' };
+    if (!values) return { ok: false, reason: 'unknown_product' };
     if ((await tx.$count(items, eq(items.userId, userId))) >= MAX_LIST_ITEMS) return { ok: false, reason: 'list_full' };
     const [row] = await tx
       .insert(items)
-      .values({
-        userId,
-        productId,
-        quantity: input.quantity ?? 1,
-        source: input.source ?? 'flyer',
-        ...snapshot(product),
-      })
+      .values({ ...values, userId, productId, quantity: quantity ?? 1 })
       .returning();
     return { ok: true, item: toItem(row!, product) };
   });
@@ -162,6 +215,7 @@ export async function updateItem(
     .where(owned(userId, productId))
     .returning();
   if (!row) return null;
+  if (row.source === 'custom') return toItem(row, undefined);
   return toItem(row, (await findListedProducts([productId])).get(productId));
 }
 
@@ -176,7 +230,8 @@ export async function removeItem(userId: string, productId: string): Promise<voi
  */
 export async function mergeList(userId: string, guest: GuestItem[]): Promise<{ skipped: string[] }> {
   const unique = [...new Map(guest.map((item) => [item.productId, item])).values()];
-  const known = await findListedProducts(unique.map((item) => item.productId));
+  const known = await findListedProducts(unique.filter((i) => i.source !== 'custom').map((i) => i.productId));
+  const stores = await findStores(unique.map((item) => (item.source === 'custom' ? item.merchantId : null)));
   return db.transaction(async (tx) => {
     await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('update');
     const rows = await tx.select({ productId: items.productId }).from(items).where(eq(items.userId, userId));
@@ -186,7 +241,11 @@ export async function mergeList(userId: string, guest: GuestItem[]): Promise<{ s
 
     for (const [index, item] of unique.entries()) {
       const product = known.get(item.productId);
-      if (!listed.has(item.productId) && (!product || listed.size >= MAX_LIST_ITEMS)) {
+      const values =
+        item.source === 'custom'
+          ? customSnapshot(item.name, stores.get(item.merchantId ?? ''))
+          : product && snapshot(product);
+      if (!listed.has(item.productId) && (!values || listed.size >= MAX_LIST_ITEMS)) {
         skipped.push(item.productId);
         continue;
       }
@@ -206,7 +265,7 @@ export async function mergeList(userId: string, guest: GuestItem[]): Promise<{ s
         completedAt: item.completed ? new Date(now) : null,
         // Keeps the order the items had on the device.
         createdAt: new Date(now + index),
-        ...snapshot(product!),
+        ...values!,
       });
     }
     return { skipped };

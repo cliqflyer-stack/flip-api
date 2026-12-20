@@ -252,7 +252,8 @@ export const passwordResetTokens = pgTable(
   (t) => [index('password_reset_tokens_user_idx').on(t.userId, t.createdAt)],
 );
 
-export type ListSource = 'flyer' | 'ai';
+/** `custom` is typed in by the shopper and has no product behind it. Personal data: never log its name. */
+export type ListSource = 'flyer' | 'ai' | 'custom';
 
 /**
  * One row per product on a shopper's list. `productId` is deliberately not a foreign key: weekly
@@ -282,6 +283,42 @@ export const shoppingListItems = pgTable(
   (t) => [
     primaryKey({ name: 'shopping_list_items_pk', columns: [t.userId, t.productId] }),
     check('shopping_list_items_quantity_check', sql`${t.quantity} between 1 and 99`),
+  ],
+);
+
+/** A product as it was when a search found it; shown once the product itself is gone. */
+export interface SearchedProduct {
+  productId: string;
+  flyerId: string | null;
+  merchantId: string | null;
+  merchantName: string;
+  city: string | null;
+  name: string;
+  brand: string;
+  unit: string | null;
+  imageUrl: string;
+  priceCents: number | null;
+}
+
+/** A signed-in shopper's SwippeAI searches. Personal data: never log `query`. */
+export const aiSearchHistory = pgTable(
+  'ai_search_history',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    /** Made by the app, so a search that is sent twice is stored once. */
+    id: text('id').notNull(),
+    query: text('query').notNull(),
+    /** The query without case and extra spaces: searching again replaces the older entry. */
+    queryKey: text('query_key').notNull(),
+    products: jsonb('products').$type<SearchedProduct[]>().default([]).notNull(),
+    searchedAt: timestamp('searched_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    primaryKey({ name: 'ai_search_history_pk', columns: [t.userId, t.id] }),
+    index('ai_search_history_user_time_idx').on(t.userId, t.searchedAt),
   ],
 );
 
