@@ -96,6 +96,7 @@ Added with migration `drizzle/0005_auth_sessions.sql`, applied by the deploy as 
 | `SES_REGION` | `us-east-2` (this account's policy blocks `us-east-1`) |
 | `PUBLIC_BASE_URL` | `https://api.theswippe.com`. Required in production: without an https value no reset email is sent |
 | `GOOGLE_CLIENT_IDS` | Comma-separated OAuth client IDs (iOS, Android, web). Unset turns Google sign-in off |
+| `SUPPORT_EMAIL` | Public address shown on `/delete-account` for people without the app. Google Play requires that page. Unset hides the address |
 | `CORS_ALLOWLIST` | The admin and web app origins (the native app does not need CORS) |
 
 The instance role needs `ses:SendEmail` (in `template.yaml`; read the change set before updating

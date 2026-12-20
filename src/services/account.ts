@@ -2,6 +2,7 @@ import bcrypt from 'bcryptjs';
 import { eq } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { users } from '../db/schema.js';
+import { verifyGoogleIdToken } from './google-auth.js';
 
 export type PublicUser = {
   id: string;
@@ -11,6 +12,8 @@ export type PublicUser = {
   phone: string | null;
   avatarUrl: string | null;
   preferredCityId: string | null;
+  /** False for an account that only signs in with Google. */
+  hasPassword: boolean;
 };
 
 export type ChangeEmailResult =
@@ -27,6 +30,7 @@ export function toPublicUser(user: typeof users.$inferSelect): PublicUser {
     phone: user.phone,
     avatarUrl: user.avatarUrl,
     preferredCityId: user.preferredCityId ?? null,
+    hasPassword: Boolean(user.passwordHash),
   };
 }
 
@@ -72,4 +76,32 @@ export async function changeEmail(
     if (isUniqueViolation(err)) return { ok: false, reason: 'taken' };
     throw err;
   }
+}
+
+/** How somebody proves the account is theirs: its password, or a fresh sign-in with its Google account. */
+export type AccountProof = { password: string } | { googleIdToken: string };
+
+export type DeleteAccountResult = 'deleted' | 'not_found' | 'not_confirmed' | 'admin';
+
+async function proves(user: typeof users.$inferSelect, proof: AccountProof): Promise<boolean> {
+  if ('password' in proof) {
+    return Boolean(user.passwordHash) && bcrypt.compare(proof.password, user.passwordHash!);
+  }
+  const profile = await verifyGoogleIdToken(proof.googleIdToken);
+  return profile !== null && user.googleSub !== null && profile.sub === user.googleSub;
+}
+
+/**
+ * Permanently deletes a shopper's account. Sessions, reset links, lists, watches, alerts, phones
+ * and searches all reference the user with ON DELETE CASCADE, so one statement removes everything.
+ * Access tokens stop working too: every route reads the user from the database.
+ * Administrators are refused, so the portal cannot lose its last one from a phone.
+ */
+export async function deleteAccount(userId: string, proof: AccountProof): Promise<DeleteAccountResult> {
+  const user = await db.query.users.findFirst({ where: eq(users.id, userId) });
+  if (!user || !user.isActive) return 'not_found';
+  if (user.role === 'admin') return 'admin';
+  if (!(await proves(user, proof))) return 'not_confirmed';
+  const deleted = await db.delete(users).where(eq(users.id, user.id)).returning({ id: users.id });
+  return deleted.length > 0 ? 'deleted' : 'not_found';
 }

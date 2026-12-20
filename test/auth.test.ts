@@ -124,6 +124,7 @@ const publicWrites = [
 // Writes any signed-in user may make on their own account; covered in account-email.test.ts,
 // lists.integration.test.ts, guest-watchlist.integration.test.ts and search-history.integration.test.ts.
 const selfServiceWrites = [
+  'POST /api/v1/auth/me/delete',
   'PATCH /api/v1/auth/me/email',
   'PATCH /api/v1/auth/me/location',
   'PUT /api/v1/me/list/:productId',

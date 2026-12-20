@@ -90,6 +90,7 @@ describe('PATCH /api/v1/auth/me/email', () => {
       phone: null,
       avatarUrl: null,
       preferredCityId: null,
+      hasPassword: true,
     });
     expect(JSON.stringify(body)).not.toContain('passwordHash');
     expect(JSON.stringify(body)).not.toContain(user.passwordHash);

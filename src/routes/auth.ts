@@ -4,14 +4,15 @@ import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { users } from '../db/schema.js';
-import { readBearerToken, signToken } from '../services/auth.js';
+import { readBearerToken, requireUser, signToken } from '../services/auth.js';
 import {
   AUTH_RATE_LIMIT,
+  DELETE_ACCOUNT_RATE_LIMIT,
   FORGOT_PASSWORD_RATE_LIMIT,
   REFRESH_RATE_LIMIT,
   RESET_PASSWORD_RATE_LIMIT,
 } from '../services/rate-limits.js';
-import { changeEmail, toPublicUser } from '../services/account.js';
+import { changeEmail, deleteAccount, toPublicUser } from '../services/account.js';
 import { sendError } from '../services/http-errors.js';
 import { issueSession, newId, revokeSession, rotateSession } from '../services/sessions.js';
 import { requestPasswordReset, resetPassword } from '../services/password-reset.js';
@@ -64,6 +65,12 @@ const changeEmailSchema = z
       .min(1, 'Current password is required'),
   })
   .strict();
+
+// Exactly one proof that the account belongs to whoever holds the phone.
+const deleteAccountSchema = z.union([
+  z.object({ password: z.string().min(1).max(200) }).strict(),
+  z.object({ googleIdToken: z.string().min(20).max(4096) }).strict(),
+]);
 
 // 403, not 401, for a wrong password: the session itself is still valid.
 const CHANGE_EMAIL_ERRORS = {
@@ -419,4 +426,43 @@ export async function authRoutes(fastify: FastifyInstance) {
     const token = signToken({ id: result.user.id, email: result.user.email, role: result.user.role });
     return reply.send({ success: true, user: result.user, token });
   });
+
+  // Permanently delete the signed-in shopper's account and everything saved with it. A POST,
+  // because some proxies drop the body of a DELETE.
+  fastify.post(
+    '/api/v1/auth/me/delete',
+    { preParsing: requireUser, config: { rateLimit: DELETE_ACCOUNT_RATE_LIMIT } },
+    async (req, reply) => {
+      const parseResult = deleteAccountSchema.safeParse(req.body);
+      if (!parseResult.success) {
+        return sendError(reply, 400, 'VALIDATION_ERROR', 'Confirm with your password or your Google account.');
+      }
+
+      let result;
+      try {
+        result = await deleteAccount(req.userId, parseResult.data);
+      } catch (err) {
+        if (err instanceof GoogleNotConfiguredError) {
+          return sendError(reply, 503, 'GOOGLE_NOT_CONFIGURED', 'Google sign-in is not available right now.');
+        }
+        throw err;
+      }
+
+      switch (result) {
+        case 'not_found':
+          return sendError(reply, 401, 'SESSION_EXPIRED', 'Your session has expired. Please sign in again.');
+        case 'admin':
+          return sendError(reply, 403, 'ADMIN_ACCOUNT', 'Administrator accounts cannot be deleted in the app.');
+        case 'not_confirmed':
+          // 403, not 401: the session itself is still valid.
+          return 'password' in parseResult.data
+            ? sendError(reply, 403, 'WRONG_PASSWORD', 'That password is incorrect.')
+            : sendError(reply, 403, 'WRONG_GOOGLE_ACCOUNT', 'That is not the Google account you sign in to Swippe with.');
+        case 'deleted':
+          // Audit trail without saying whose account it was.
+          req.log.info({ event: 'account_deleted' }, 'a shopper deleted their account');
+          return reply.status(204).send();
+      }
+    },
+  );
 }

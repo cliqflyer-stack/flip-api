@@ -20,6 +20,7 @@ import { fileRoutes } from './routes/files.js';
 import { placesRoutes } from './routes/places.js';
 import { locationRoutes } from './routes/locations.js';
 import { shareRoutes } from './routes/share.js';
+import { legalRoutes } from './routes/legal.js';
 import { shoppingListRoutes } from './routes/shopping-list.js';
 import { searchHistoryRoutes } from './routes/search-history.js';
 import { watchlistRoutes } from './routes/watchlist.js';
@@ -112,6 +113,7 @@ export async function buildApp(options: AppOptions = {}): Promise<FastifyInstanc
   await fastify.register(placesRoutes);
   await fastify.register(locationRoutes);
   await fastify.register(shareRoutes);
+  await fastify.register(legalRoutes);
   await fastify.register(shoppingListRoutes);
   await fastify.register(searchHistoryRoutes);
   await fastify.register(watchlistRoutes);
