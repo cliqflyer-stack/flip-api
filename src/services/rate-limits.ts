@@ -9,6 +9,8 @@ export const PLACES_RATE_LIMIT = { max: 120, timeWindow: '1 minute' };
 /** Reset emails cost money and can be used to pester a user, so they are tightly limited. */
 export const FORGOT_PASSWORD_RATE_LIMIT = { max: 5, timeWindow: '1 hour' };
 export const RESET_PASSWORD_RATE_LIMIT = { max: 10, timeWindow: '1 hour' };
+/** Enough for a few typos, too few to guess a password on an unlocked phone. */
+export const DELETE_ACCOUNT_RATE_LIMIT = { max: 10, timeWindow: '15 minutes' };
 /** Refresh is called silently by the app, so allow more than a login. */
 export const REFRESH_RATE_LIMIT = { max: 30, timeWindow: '1 minute' };
 /** Each call may cost an AI request, so it is tighter than plain search. */

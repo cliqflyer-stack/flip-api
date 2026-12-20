@@ -6,6 +6,7 @@ import { FastifyInstance, FastifyReply } from 'fastify';
 import { eq } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { products } from '../db/schema.js';
+import { escapeHtml } from '../services/html.js';
 import { SHARE_PAGE_RATE_LIMIT } from '../services/rate-limits.js';
 
 const APP_ID = 'com.cliq.flip';
@@ -19,14 +20,6 @@ const DATE_FORMAT = new Intl.DateTimeFormat('en-CA', {
   day: 'numeric',
   timeZone: 'America/Toronto',
 });
-
-const escapeHtml = (value: string) =>
-  value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
 
 /** Uploaded images are stored as paths on this API; chat previews need the full address. */
 function absoluteImage(imageUrl: string): string | null {

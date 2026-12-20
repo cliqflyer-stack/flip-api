@@ -1,7 +1,7 @@
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, inArray } from 'drizzle-orm';
 import { db } from '../../db/index.js';
 import { merchants, priceWatches, users } from '../../db/schema.js';
-import { CURRENCY, findListedProducts } from '../list-products.js';
+import { CURRENCY, findListedProducts, type ListedProduct } from '../list-products.js';
 import { newId } from '../sessions.js';
 import { matchKey, normalizeUpc } from './match.js';
 import { currentOffers, offersFor, type Offer, type Watch } from './offers.js';
@@ -41,7 +41,10 @@ export function priceStatus(baselineCents: number, currentCents: number | null):
   return currentCents < baselineCents ? 'drop' : 'up';
 }
 
-function toItem(watch: Watch, merchantName: string, offers: Offer[]): WatchItem {
+/** What an item is made of; a watch kept on a phone has it all without being stored here. */
+type Described = Omit<Watch, 'userId' | 'flyerId' | 'lastNotifiedCents'>;
+
+function toItem(watch: Described, merchantName: string, offers: Offer[]): WatchItem {
   const mine = offersFor(watch, offers);
   const best = mine[0];
   const currentCents = best?.priceCents ?? null;
@@ -84,17 +87,33 @@ async function describe(watch: Watch): Promise<WatchItem> {
   return toItem(watch, merchant?.name ?? '', await currentOffers([watch.merchantId], new Date()));
 }
 
+type Refusal = { ok: false; reason: 'unknown_product' | 'no_price' };
+
+/** What a new watch of this product is tied to and compared with. */
+async function startFrom(
+  productId: string,
+): Promise<{ ok: true; product: ListedProduct; matchKey: string; upc: string | null; baselineCents: number } | Refusal> {
+  const product = (await findListedProducts([productId])).get(productId);
+  if (!product) return { ok: false, reason: 'unknown_product' };
+  if (product.priceCents === null) return { ok: false, reason: 'no_price' };
+  return {
+    ok: true,
+    product,
+    matchKey: matchKey(product) || `id ${product.productId}`,
+    upc: normalizeUpc(product.upc),
+    baselineCents: product.priceCents,
+  };
+}
+
 export type AddWatchResult =
   | { ok: true; created: boolean; item: WatchItem }
-  | { ok: false; reason: 'unknown_product' | 'no_price' | 'watchlist_full' };
+  | { ok: false; reason: Refusal['reason'] | 'watchlist_full' };
 
 /** Starts watching a product. Watching it again, also from a later flyer, changes nothing. */
 export async function addWatch(userId: string, productId: string): Promise<AddWatchResult> {
-  const product = (await findListedProducts([productId])).get(productId);
-  if (!product) return { ok: false, reason: 'unknown_product' };
-  const { priceCents } = product;
-  if (priceCents === null) return { ok: false, reason: 'no_price' };
-  const key = matchKey(product) || `id ${product.productId}`;
+  const start = await startFrom(productId);
+  if (!start.ok) return start;
+  const { product, matchKey: key, upc, baselineCents } = start;
 
   const result = await db.transaction(async (tx) => {
     await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('update');
@@ -117,13 +136,13 @@ export async function addWatch(userId: string, productId: string): Promise<AddWa
         userId,
         merchantId: product.merchantId,
         matchKey: key,
-        upc: normalizeUpc(product.upc),
+        upc,
         productId: product.productId,
         flyerId: product.flyerId,
         name: product.name,
         unit: product.unit,
         imageUrl: product.imageUrl,
-        baselineCents: priceCents,
+        baselineCents,
       })
       .returning();
     return { watch: watch!, created: true };
@@ -148,4 +167,117 @@ export async function setNotify(userId: string, watchId: string, notify: boolean
 
 export async function removeWatch(userId: string, watchId: string): Promise<void> {
   await db.delete(priceWatches).where(and(eq(priceWatches.id, watchId), eq(priceWatches.userId, userId)));
+}
+
+/**
+ * A watch kept on the phone of someone without an account. It carries what finds the product on
+ * later flyers, because the product it was started from is deleted along with its flyer.
+ */
+export interface GuestWatch {
+  productId: string;
+  merchantId: string;
+  matchKey: string;
+  upc: string | null;
+  name: string;
+  unit: string | null;
+  baselineCents: number;
+  addedAt: string;
+}
+
+/** The product id stands in for the id that a stored watch would have. */
+const describedGuest = (guest: GuestWatch, imageUrl: string): Described => ({
+  ...guest,
+  id: guest.productId,
+  imageUrl,
+  notify: false,
+  createdAt: new Date(guest.addedAt),
+});
+
+/** Starts a watch that only the phone keeps. Nothing is stored here. */
+export async function startGuestWatch(
+  productId: string,
+  now = new Date(),
+): Promise<{ ok: true; watch: GuestWatch; item: WatchItem } | Refusal> {
+  const start = await startFrom(productId);
+  if (!start.ok) return start;
+  const { product, matchKey: key, upc, baselineCents } = start;
+  const watch: GuestWatch = {
+    productId,
+    merchantId: product.merchantId,
+    matchKey: key,
+    upc,
+    name: product.name,
+    unit: product.unit,
+    baselineCents,
+    addedAt: now.toISOString(),
+  };
+  const offers = await currentOffers([product.merchantId], now);
+  return { ok: true, watch, item: toItem(describedGuest(watch, product.imageUrl), product.merchantName, offers) };
+}
+
+async function merchantNames(watches: GuestWatch[]): Promise<Map<string, string>> {
+  const ids = [...new Set(watches.map((watch) => watch.merchantId))];
+  if (ids.length === 0) return new Map();
+  const rows = await db
+    .select({ id: merchants.id, name: merchants.name })
+    .from(merchants)
+    .where(inArray(merchants.id, ids));
+  return new Map(rows.map((row) => [row.id, row.name]));
+}
+
+/**
+ * Today's prices for watches kept on a phone, in the order they came. Those of a chain that is
+ * gone are left out. Without a current offer there is no image; the phone has its own copy.
+ */
+export async function previewWatches(watches: GuestWatch[], now = new Date()): Promise<WatchItem[]> {
+  const names = await merchantNames(watches);
+  const offers = await currentOffers([...names.keys()], now);
+  return watches.flatMap((watch) => {
+    const merchantName = names.get(watch.merchantId);
+    return merchantName === undefined ? [] : [toItem(describedGuest(watch, ''), merchantName, offers)];
+  });
+}
+
+/**
+ * Adds the watches kept on a phone to the account, with the price they started at. Safe to
+ * repeat: a product that is already watched keeps the account's price and alert setting.
+ * `skipped` holds those of unknown chains and any that no longer fit.
+ */
+export async function mergeWatches(userId: string, guest: GuestWatch[]): Promise<{ skipped: string[] }> {
+  const names = await merchantNames(guest);
+  const live = await findListedProducts([...new Set(guest.map((watch) => watch.productId))]);
+  return db.transaction(async (tx) => {
+    await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('update');
+    const rows = await tx
+      .select({ merchantId: priceWatches.merchantId, matchKey: priceWatches.matchKey })
+      .from(priceWatches)
+      .where(eq(priceWatches.userId, userId));
+    const identity = (watch: { merchantId: string; matchKey: string }) => JSON.stringify([watch.merchantId, watch.matchKey]);
+    const watched = new Set(rows.map(identity));
+    const skipped: string[] = [];
+    const added: (typeof priceWatches.$inferInsert)[] = [];
+    const now = Date.now();
+
+    for (const { addedAt, ...watch } of guest) {
+      if (watched.has(identity(watch))) continue;
+      if (!names.has(watch.merchantId) || watched.size >= MAX_WATCHES) {
+        skipped.push(watch.productId);
+        continue;
+      }
+      watched.add(identity(watch));
+      const product = live.get(watch.productId);
+      added.push({
+        ...watch,
+        id: newId('watch'),
+        userId,
+        flyerId: product?.flyerId ?? null,
+        // Never an address the phone sent. A later offer brings its own image.
+        imageUrl: product?.imageUrl ?? '',
+        // A phone whose clock runs ahead must not stay on top of the list.
+        createdAt: new Date(Math.min(Date.parse(addedAt), now)),
+      });
+    }
+    if (added.length > 0) await tx.insert(priceWatches).values(added);
+    return { skipped };
+  });
 }

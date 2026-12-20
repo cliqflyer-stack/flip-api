@@ -117,20 +117,29 @@ const publicWrites = [
   '/api/v1/search/offers',
   // Read-only product lookup for a shopping list kept on the phone.
   '/api/v1/list/preview',
+  // Read-only price lookups for a watch list kept on the phone.
+  '/api/v1/watchlist/start',
+  '/api/v1/watchlist/preview',
 ];
-// Writes any signed-in user may make on their own account; covered in account-email.test.ts and
-// lists.integration.test.ts.
+// Writes any signed-in user may make on their own account; covered in account-email.test.ts,
+// lists.integration.test.ts, guest-watchlist.integration.test.ts and search-history.integration.test.ts.
 const selfServiceWrites = [
+  'POST /api/v1/auth/me/delete',
   'PATCH /api/v1/auth/me/email',
   'PATCH /api/v1/auth/me/location',
   'PUT /api/v1/me/list/:productId',
+  'PUT /api/v1/me/list/custom/:itemId',
   'PATCH /api/v1/me/list/:productId',
   'DELETE /api/v1/me/list/:productId',
   'POST /api/v1/me/list/merge',
   'POST /api/v1/me/watchlist',
+  'POST /api/v1/me/watchlist/merge',
   'PATCH /api/v1/me/watchlist/:id',
   'DELETE /api/v1/me/watchlist/:id',
   'PUT /api/v1/me/push-device',
+  'POST /api/v1/me/search-history',
+  'DELETE /api/v1/me/search-history',
+  'DELETE /api/v1/me/search-history/:id',
 ];
 
 function request(

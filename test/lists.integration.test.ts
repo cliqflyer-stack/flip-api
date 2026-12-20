@@ -81,6 +81,7 @@ describe.skipIf(!local)('lists and price alerts (Postgres)', async () => {
       for (const [method, path] of [
         ['GET', '/api/v1/me/list'],
         ['PUT', '/api/v1/me/list/pepsi'],
+        ['PUT', '/api/v1/me/list/custom/x'],
         ['PATCH', '/api/v1/me/list/pepsi'],
         ['DELETE', '/api/v1/me/list/pepsi'],
         ['POST', '/api/v1/me/list/merge'],
@@ -167,6 +168,88 @@ describe.skipIf(!local)('lists and price alerts (Postgres)', async () => {
       const found = Object.fromEntries(res.json().products.map((p: any) => [p.productId, p.offerStatus]));
       expect(found).toEqual({ pepsi: 'current', coke: 'ended' });
       expect((await call('POST', '/api/v1/list/preview', undefined, { productIds: 'x' })).statusCode).toBe(400);
+    });
+
+    describe('typed items', () => {
+      const MILK = 'custom_11111111-1111-4111-8111-111111111111';
+      const EGGS = 'custom_22222222-2222-4222-8222-222222222222';
+      const putCustom = (id: string, body: object, token = ann) => call('PUT', `/api/v1/me/list/custom/${id}`, token, body);
+
+      it('adds, completes, reopens and removes one on the own list', async () => {
+        const added = await putCustom(MILK, { name: '  Oat \n milk ', merchantId: null });
+        expect(added.statusCode).toBe(200);
+        expect(added.json().item).toMatchObject({
+          productId: MILK, name: 'Oat milk', source: 'custom', merchantId: null, merchantName: '', flyerId: null,
+          priceCents: null, quantity: 1, completed: false, offerStatus: 'current',
+        });
+        await call('PATCH', `/api/v1/me/list/${MILK}`, ann, { completed: true, quantity: 2 });
+        // A retry must not reset anything.
+        await putCustom(MILK, { name: 'Oat milk', merchantId: null });
+        expect(await list()).toMatchObject([{ productId: MILK, quantity: 2, completed: true, offerStatus: 'current' }]);
+        const reopened = await call('PATCH', `/api/v1/me/list/${MILK}`, ann, { completed: false });
+        expect(reopened.json().item).toMatchObject({ name: 'Oat milk', completed: false });
+        await call('DELETE', `/api/v1/me/list/${MILK}`, ann);
+        expect(await list()).toEqual([]);
+      });
+
+      it('files one under a store, and on the own list when the store is unknown', async () => {
+        const inStore = await putCustom(MILK, { name: 'Milk', merchantId: 'nofrills', quantity: 3 });
+        expect(inStore.json().item).toMatchObject({ merchantId: 'nofrills', merchantName: 'No Frills', quantity: 3 });
+        const unknown = await putCustom(EGGS, { name: 'Eggs', merchantId: 'closed' });
+        expect(unknown.json().item).toMatchObject({ merchantId: null, merchantName: '' });
+      });
+
+      it("cannot reach another person's item, even with the same id", async () => {
+        await putCustom(MILK, { name: 'Milk', merchantId: null });
+        await putCustom(MILK, { name: 'Soy milk', merchantId: null }, bob);
+        expect(await list()).toMatchObject([{ name: 'Milk' }]);
+        expect(await list(bob)).toMatchObject([{ name: 'Soy milk' }]);
+      });
+
+      it('refuses bad input', async () => {
+        for (const body of [
+          { merchantId: null },
+          { name: '   ', merchantId: null },
+          { name: 'x'.repeat(101), merchantId: null },
+          { name: 'Milk' },
+          { name: 'Milk', merchantId: null, quantity: 0 },
+          { name: 'Milk', merchantId: null, priceCents: 1 },
+        ]) {
+          expect((await putCustom(MILK, body)).statusCode).toBe(400);
+        }
+        expect((await putCustom('pepsi', { name: 'Milk', merchantId: null })).statusCode).toBe(400);
+        expect(await list()).toEqual([]);
+      });
+
+      it('stops at the size limit', async () => {
+        const [user] = await db.select({ id: users.id }).from(users).where(eq(users.email, 'ann@example.test'));
+        await db.insert(schema.shoppingListItems).values(
+          Array.from({ length: 200 }, (_, i) => ({ userId: user!.id, productId: `p${i}`, merchantName: '', name: 'x', imageUrl: '' })),
+        );
+        const res = await putCustom(MILK, { name: 'Milk', merchantId: null });
+        expect([res.statusCode, res.json().error.code]).toEqual([409, 'LIST_FULL']);
+      });
+
+      it('merges them from the phone with products, also when sent twice', async () => {
+        const guest = {
+          items: [
+            { productId: MILK, quantity: 2, completed: true, source: 'custom', name: 'Milk', merchantId: null },
+            { productId: 'pepsi', quantity: 1, completed: false, source: 'flyer' },
+            { productId: EGGS, quantity: 1, completed: false, source: 'custom', name: 'Eggs', merchantId: 'nofrills' },
+          ],
+        };
+        for (let i = 0; i < 2; i++) {
+          const res = await call('POST', '/api/v1/me/list/merge', ann, guest);
+          expect(res.json().skipped).toEqual([]);
+          expect(res.json().items).toMatchObject([
+            { productId: MILK, name: 'Milk', quantity: 2, completed: true, merchantId: null },
+            { productId: 'pepsi', source: 'flyer' },
+            { productId: EGGS, name: 'Eggs', merchantName: 'No Frills', completed: false },
+          ]);
+        }
+        const nameless = { items: [{ productId: MILK, quantity: 1, completed: false, source: 'custom' }] };
+        expect((await call('POST', '/api/v1/me/list/merge', ann, nameless)).statusCode).toBe(400);
+      });
     });
 
     it('answers a browser preflight for PATCH', async () => {
