@@ -125,10 +125,10 @@ describe('app link files', () => {
     process.env.ANDROID_CERT_SHA256 = Array(32).fill('ab').join(':');
     const ios = await apple();
     expect(ios.headers['content-type']).toContain('application/json');
-    expect(ios.json().applinks.details[0]).toMatchObject({ appID: 'ABCDE12345.com.cliq.flip', paths: ['/p/*'] });
+    expect(ios.json().applinks.details[0]).toMatchObject({ appID: 'ABCDE12345.com.theswippe.app', paths: ['/p/*'] });
     expect((await android()).json()[0].target).toEqual({
       namespace: 'android_app',
-      package_name: 'com.cliq.flip',
+      package_name: 'com.theswippe.app',
       sha256_cert_fingerprints: [Array(32).fill('AB').join(':')],
     });
   });

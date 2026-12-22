@@ -9,7 +9,7 @@ import { products } from '../db/schema.js';
 import { escapeHtml } from '../services/html.js';
 import { SHARE_PAGE_RATE_LIMIT } from '../services/rate-limits.js';
 
-const APP_ID = 'com.cliq.flip';
+const APP_ID = 'com.theswippe.app';
 const APP_SCHEME = 'swippe';
 const ID_RE = /^[A-Za-z0-9_-]{1,100}$/;
 const TEAM_ID_RE = /^[A-Z0-9]{10}$/;
