@@ -1,6 +1,7 @@
 import * as dotenv from 'dotenv';
 
 import { buildApp } from './app.js';
+import { logRequest } from './services/request-log.js';
 import { extractionWorker } from './services/extraction/worker.js';
 import { priceAlertWorker } from './services/price-watch/worker.js';
 
@@ -10,6 +11,7 @@ async function start() {
   const fastify = await buildApp({
     logger: {
       level: process.env.NODE_ENV === 'production' ? 'info' : 'debug',
+      serializers: { req: logRequest },
     },
   });
 

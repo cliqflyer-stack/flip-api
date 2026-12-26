@@ -19,10 +19,15 @@ vi.mock('../src/services/google-auth.js', () => ({
   verifyGoogleIdToken: async () => google.profile,
 }));
 
-const places = vi.hoisted(() => ({ point: null as null | { latitude: number; longitude: number } }));
+type Town = { city: string; province: string };
+const places = vi.hoisted(() => ({
+  point: null as null | { latitude: number; longitude: number; town: Town | null },
+  town: null as null | Town,
+}));
 vi.mock('../src/services/places.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/services/places.js')>()),
   geocodePostalCode: async () => places.point,
+  townAt: async () => places.town,
 }));
 
 const SECRET = 'test-only-signing-secret';
@@ -57,6 +62,7 @@ describe.skipIf(!local)('auth sessions, reset and locations (Postgres)', async (
     sent.length = 0;
     google.profile = null;
     places.point = null;
+    places.town = null;
     setMailer({ sendPasswordReset: async (m) => void sent.push({ to: m.to, link: m.link }) });
     await db.execute(sql`truncate users, merchants, store_locations restart identity cascade`);
     await db.insert(merchants).values({ id: 'm1', name: 'Shop', slug: 'shop' });
@@ -425,7 +431,7 @@ describe.skipIf(!local)('auth sessions, reset and locations (Postgres)', async (
     });
 
     it('resolves a postal code through the geocoder, normalising it', async () => {
-      places.point = { latitude: 43.14, longitude: -80.26 };
+      places.point = { latitude: 43.14, longitude: -80.26, town: { city: 'Brantford', province: 'ON' } };
       const res = await post('/api/v1/locations/resolve', { postalCode: ' n3t5k1 ' });
       expect(res.statusCode).toBe(200);
       expect(res.json().city.id).toBe('brantford-on');

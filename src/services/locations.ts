@@ -108,18 +108,29 @@ export function haversineKm(aLat: number, aLng: number, bLat: number, bLng: numb
   return 2 * 6371 * Math.asin(Math.sqrt(h));
 }
 
-/** The nearest served city to a point, or null when none is within SERVICE_RADIUS_KM. */
+/**
+ * The served city whose flyers suit a point, or null when none is within SERVICE_RADIUS_KM.
+ * That is the shopper's own town when it has stores, otherwise the nearest city: distances run to
+ * the centre of a city's stores, so near a town line the nearest one can be the neighbour.
+ */
 export async function nearestCity(
   latitude: number,
   longitude: number,
+  town: { city: string; province: string } | null = null,
 ): Promise<{ city: City; distanceKm: number } | null> {
+  const townId = town ? cityId(town.city, town.province) : null;
   let best: { city: CityWithCentre; distanceKm: number } | null = null;
   for (const c of await loadCities()) {
     if (c.latitude == null || c.longitude == null) continue;
     const distanceKm = haversineKm(latitude, longitude, c.latitude, c.longitude);
+    if (distanceKm > SERVICE_RADIUS_KM) continue;
+    if (c.id === townId) {
+      best = { city: c, distanceKm };
+      break;
+    }
     if (!best || distanceKm < best.distanceKm) best = { city: c, distanceKm };
   }
-  if (!best || best.distanceKm > SERVICE_RADIUS_KM) return null;
+  if (!best) return null;
   const { id, name, storeCount } = best.city;
   return { city: { id, name, storeCount }, distanceKm: Math.round(best.distanceKm) };
 }

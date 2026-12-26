@@ -15,5 +15,7 @@ export const DELETE_ACCOUNT_RATE_LIMIT = { max: 10, timeWindow: '15 minutes' };
 export const REFRESH_RATE_LIMIT = { max: 30, timeWindow: '1 minute' };
 /** Each call may cost an AI request, so it is tighter than plain search. */
 export const AI_SEARCH_RATE_LIMIT = { max: 20, timeWindow: '1 minute' };
+/** Making, opening and accepting invitations to a shared list. */
+export const LIST_INVITE_RATE_LIMIT = { max: 30, timeWindow: '5 minutes' };
 /** A shopper's own lists: one call per tap on a circle, checkbox or quantity button. */
 export const LIST_RATE_LIMIT = { max: 240, timeWindow: '1 minute' };

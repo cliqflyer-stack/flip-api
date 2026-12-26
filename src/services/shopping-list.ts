@@ -1,6 +1,7 @@
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
-import { merchants, shoppingListItems as items, users, type ListSource } from '../db/schema.js';
+import { merchants, shoppingListItems as items, type ListSource } from '../db/schema.js';
+import { changeList, listOwnerSql } from './list-access.js';
 import { CURRENCY, findListedProducts, type ListedProduct, type OfferStatus } from './list-products.js';
 
 export const MAX_LIST_ITEMS = 200;
@@ -123,13 +124,14 @@ async function findStores(ids: (string | null)[]): Promise<Map<string, Store>> {
   return new Map(rows.map((row) => [row.id, row]));
 }
 
-const owned = (userId: string, productId: string) => and(eq(items.userId, userId), eq(items.productId, productId));
+/** `ownerId` is whose list it is, which on a shared list is not always the person asking. */
+const owned = (ownerId: string, productId: string) => and(eq(items.userId, ownerId), eq(items.productId, productId));
 
 export async function getList(userId: string): Promise<ListItem[]> {
   const rows = await db
     .select()
     .from(items)
-    .where(eq(items.userId, userId))
+    .where(eq(items.userId, listOwnerSql(userId)))
     .orderBy(asc(items.createdAt), asc(items.productId))
     .limit(MAX_LIST_ITEMS);
   const live = await findListedProducts(rows.filter((r) => r.source !== 'custom').map((r) => r.productId));
@@ -176,24 +178,22 @@ async function putRow(
   values: NewRow | undefined,
   product: ListedProduct | undefined,
 ): Promise<PutResult> {
-  return db.transaction(async (tx) => {
-    // One change to a user's list at a time, so the size limit holds.
-    await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('update');
-    const [existing] = await tx.select().from(items).where(owned(userId, productId));
+  return changeList(userId, async (tx, ownerId) => {
+    const [existing] = await tx.select().from(items).where(owned(ownerId, productId));
     if (existing) {
       if (quantity === undefined) return { ok: true, item: toItem(existing, product) };
       const [row] = await tx
         .update(items)
         .set({ quantity, updatedAt: new Date() })
-        .where(owned(userId, productId))
+        .where(owned(ownerId, productId))
         .returning();
       return { ok: true, item: toItem(row!, product) };
     }
     if (!values) return { ok: false, reason: 'unknown_product' };
-    if ((await tx.$count(items, eq(items.userId, userId))) >= MAX_LIST_ITEMS) return { ok: false, reason: 'list_full' };
+    if ((await tx.$count(items, eq(items.userId, ownerId))) >= MAX_LIST_ITEMS) return { ok: false, reason: 'list_full' };
     const [row] = await tx
       .insert(items)
-      .values({ ...values, userId, productId, quantity: quantity ?? 1 })
+      .values({ ...values, userId: ownerId, productId, quantity: quantity ?? 1 })
       .returning();
     return { ok: true, item: toItem(row!, product) };
   });
@@ -205,22 +205,24 @@ export async function updateItem(
   input: { quantity?: number; completed?: boolean },
 ): Promise<ListItem | null> {
   const now = new Date();
-  const [row] = await db
-    .update(items)
-    .set({
-      updatedAt: now,
-      ...(input.quantity === undefined ? {} : { quantity: input.quantity }),
-      ...(input.completed === undefined ? {} : { completedAt: input.completed ? now : null }),
-    })
-    .where(owned(userId, productId))
-    .returning();
+  const [row] = await changeList(userId, (tx, ownerId) =>
+    tx
+      .update(items)
+      .set({
+        updatedAt: now,
+        ...(input.quantity === undefined ? {} : { quantity: input.quantity }),
+        ...(input.completed === undefined ? {} : { completedAt: input.completed ? now : null }),
+      })
+      .where(owned(ownerId, productId))
+      .returning(),
+  );
   if (!row) return null;
   if (row.source === 'custom') return toItem(row, undefined);
   return toItem(row, (await findListedProducts([productId])).get(productId));
 }
 
 export async function removeItem(userId: string, productId: string): Promise<void> {
-  await db.delete(items).where(owned(userId, productId));
+  await changeList(userId, (tx, ownerId) => tx.delete(items).where(owned(ownerId, productId)));
 }
 
 /**
@@ -232,9 +234,8 @@ export async function mergeList(userId: string, guest: GuestItem[]): Promise<{ s
   const unique = [...new Map(guest.map((item) => [item.productId, item])).values()];
   const known = await findListedProducts(unique.filter((i) => i.source !== 'custom').map((i) => i.productId));
   const stores = await findStores(unique.map((item) => (item.source === 'custom' ? item.merchantId : null)));
-  return db.transaction(async (tx) => {
-    await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('update');
-    const rows = await tx.select({ productId: items.productId }).from(items).where(eq(items.userId, userId));
+  return changeList(userId, async (tx, ownerId) => {
+    const rows = await tx.select({ productId: items.productId }).from(items).where(eq(items.userId, ownerId));
     const listed = new Set(rows.map((r) => r.productId));
     const skipped: string[] = [];
     const now = Date.now();
@@ -253,12 +254,12 @@ export async function mergeList(userId: string, guest: GuestItem[]): Promise<{ s
         await tx
           .update(items)
           .set({ quantity: sql`greatest(${items.quantity}, ${item.quantity})`, updatedAt: new Date(now) })
-          .where(owned(userId, item.productId));
+          .where(owned(ownerId, item.productId));
         continue;
       }
       listed.add(item.productId);
       await tx.insert(items).values({
-        userId,
+        userId: ownerId,
         productId: item.productId,
         quantity: item.quantity,
         source: item.source,

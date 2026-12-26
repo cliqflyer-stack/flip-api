@@ -3,6 +3,7 @@ import { eq } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { users } from '../db/schema.js';
 import { verifyGoogleIdToken } from './google-auth.js';
+import { changeGroups, leaveGroup } from './list-access.js';
 
 export type PublicUser = {
   id: string;
@@ -95,6 +96,7 @@ async function proves(user: typeof users.$inferSelect, proof: AccountProof): Pro
  * Permanently deletes a shopper's account. Sessions, reset links, lists, watches, alerts, phones
  * and searches all reference the user with ON DELETE CASCADE, so one statement removes everything.
  * Access tokens stop working too: every route reads the user from the database.
+ * A shopping list shared with others is handed to them first, or they would lose it too.
  * Administrators are refused, so the portal cannot lose its last one from a phone.
  */
 export async function deleteAccount(userId: string, proof: AccountProof): Promise<DeleteAccountResult> {
@@ -102,6 +104,9 @@ export async function deleteAccount(userId: string, proof: AccountProof): Promis
   if (!user || !user.isActive) return 'not_found';
   if (user.role === 'admin') return 'admin';
   if (!(await proves(user, proof))) return 'not_confirmed';
-  const deleted = await db.delete(users).where(eq(users.id, user.id)).returning({ id: users.id });
+  const deleted = await changeGroups([user.id], async (tx, [group]) => {
+    await leaveGroup(tx, group!, user.id);
+    return tx.delete(users).where(eq(users.id, user.id)).returning({ id: users.id });
+  });
   return deleted.length > 0 ? 'deleted' : 'not_found';
 }

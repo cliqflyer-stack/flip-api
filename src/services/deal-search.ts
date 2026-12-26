@@ -12,6 +12,7 @@ import { CURRENCY, offerStatus, toCents, type OfferStatus } from './list-product
 import { cityId } from './locations.js';
 import { isSameProduct, matchKey, normalizeUpc } from './price-watch/match.js';
 import { unitPrice, type UnitPrice } from './unit-price.js';
+import { hasWords, inPriceRange, likelyMatch, wordsOf, type PriceRange } from './watch-words/match.js';
 
 /** Most matches read for one search. Sorting and paging happen in memory on these. */
 const MAX_MATCHES = 1000;
@@ -39,10 +40,14 @@ export interface DealOffer {
   validTo: string | null;
 }
 
-export interface DealSearchInput {
+export interface DealSearchInput extends Partial<PriceRange> {
   query: string;
   cityId?: string;
   merchantIds?: string[];
+  /** Shown before the others, whatever the order. */
+  firstMerchantIds?: string[];
+  /** Matches as the watch list does: "ham" does not find "shampoo". */
+  wholeWords?: boolean;
   onSale?: boolean;
   sort: DealSort;
   limit: number;
@@ -120,30 +125,51 @@ async function inCity(id: string): Promise<SQL | undefined> {
   );
 }
 
-export async function searchDeals(input: DealSearchInput, now = new Date()) {
-  const words = searchWords(input.query);
-  const rows =
-    words.length === 0
-      ? []
-      : await db
-          // A product can have several hotspots on one flyer.
-          .selectDistinct(offerColumns)
-          .from(hotspots)
-          .innerJoin(products, eq(hotspots.productId, products.id))
-          .innerJoin(flyers, eq(hotspots.flyerId, flyers.id))
-          .innerJoin(merchants, eq(flyers.merchantId, merchants.id))
-          .leftJoin(storeLocations, eq(flyers.storeLocationId, storeLocations.id))
-          .where(
-            and(
-              isCurrent(now),
-              matches(words, products.brand, products.name),
-              input.cityId ? await inCity(input.cityId) : undefined,
-            ),
-          )
-          .orderBy(asc(products.offerPrice), asc(products.id), asc(flyers.id))
-          .limit(MAX_MATCHES);
+/** Offers on current flyers, each product once per flyer, cheapest first. */
+export async function currentDeals(
+  where: SQL | undefined,
+  options: { cityId?: string; now: Date; limit: number },
+): Promise<DealOffer[]> {
+  const rows = await db
+    // A product can have several hotspots on one flyer.
+    .selectDistinct(offerColumns)
+    .from(hotspots)
+    .innerJoin(products, eq(hotspots.productId, products.id))
+    .innerJoin(flyers, eq(hotspots.flyerId, flyers.id))
+    .innerJoin(merchants, eq(flyers.merchantId, merchants.id))
+    .leftJoin(storeLocations, eq(flyers.storeLocationId, storeLocations.id))
+    .where(and(isCurrent(options.now), where, options.cityId ? await inCity(options.cityId) : undefined))
+    .orderBy(asc(products.offerPrice), asc(products.id), asc(flyers.id))
+    .limit(options.limit);
+  return rows.map(toOffer);
+}
 
-  const found = rows.map(toOffer).filter((o) => !input.onSale || o.regularPriceCents !== null);
+/** Every offer a search finds, before any filter. */
+async function findOffers({ query, cityId, wholeWords }: DealSearchInput, now: Date): Promise<DealOffer[]> {
+  const options = { cityId, now, limit: MAX_MATCHES };
+  if (wholeWords) {
+    const wanted = wordsOf(query);
+    if (wanted.length === 0) return [];
+    return (await currentDeals(likelyMatch(wanted), options)).filter((offer) => hasWords(offer, wanted));
+  }
+  const words = searchWords(query);
+  return words.length === 0 ? [] : currentDeals(matches(words, products.brand, products.name), options);
+}
+
+/** The same order, with the offers of these chains moved to the front. */
+export function storesFirst(offers: DealOffer[], merchantIds: ReadonlySet<string>): DealOffer[] {
+  if (merchantIds.size === 0) return offers;
+  return [
+    ...offers.filter((offer) => merchantIds.has(offer.merchantId)),
+    ...offers.filter((offer) => !merchantIds.has(offer.merchantId)),
+  ];
+}
+
+export async function searchDeals(input: DealSearchInput, now = new Date()) {
+  const range: PriceRange = { minCents: input.minCents ?? null, maxCents: input.maxCents ?? null };
+  const found = (await findOffers(input, now)).filter(
+    (offer) => (!input.onSale || offer.regularPriceCents !== null) && inPriceRange(offer.priceCents, range),
+  );
 
   // Counted before the store filter, so the filter keeps offering the stores that are not ticked.
   const stores = new Map<string, { merchantId: string; name: string; count: number }>();
@@ -154,7 +180,10 @@ export async function searchDeals(input: DealSearchInput, now = new Date()) {
   }
 
   const wanted = input.merchantIds?.length ? new Set(input.merchantIds) : null;
-  const sorted = sortOffers(wanted ? found.filter((o) => wanted.has(o.merchantId)) : found, input.sort, input.query);
+  const sorted = storesFirst(
+    sortOffers(wanted ? found.filter((o) => wanted.has(o.merchantId)) : found, input.sort, input.query),
+    new Set(input.firstMerchantIds),
+  );
   const end = input.offset + input.limit;
   return {
     query: input.query,

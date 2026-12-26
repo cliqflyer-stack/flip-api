@@ -14,6 +14,7 @@ import {
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
 import { relations, sql } from 'drizzle-orm';
+import type { WatchSort } from '../services/watch-words/match.js';
 import type { AiDeal } from '../services/extraction/ai.js';
 import type { ExtractedItem, OcrLine } from '../services/extraction/types.js';
 
@@ -286,6 +287,43 @@ export const shoppingListItems = pgTable(
   ],
 );
 
+/**
+ * People on somebody else's shopping list. The list itself stays under its owner's id in
+ * shopping_list_items. Somebody without a row here uses their own list.
+ */
+export const shoppingListMembers = pgTable(
+  'shopping_list_members',
+  {
+    userId: text('user_id')
+      .primaryKey()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    ownerId: text('owner_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    joinedAt: timestamp('joined_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index('shopping_list_members_owner_idx').on(t.ownerId),
+    check('shopping_list_members_not_self_check', sql`${t.userId} <> ${t.ownerId}`),
+  ],
+);
+
+/** Links that let one person join the inviter's list. Only a SHA-256 of the token is stored. */
+export const shoppingListInvites = pgTable(
+  'shopping_list_invites',
+  {
+    id: text('id').primaryKey(),
+    inviterId: text('inviter_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    tokenHash: text('token_hash').notNull().unique(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    acceptedAt: timestamp('accepted_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index('shopping_list_invites_inviter_idx').on(t.inviterId)],
+);
+
 /** A product as it was when a search found it; shown once the product itself is gone. */
 export interface SearchedProduct {
   productId: string;
@@ -354,6 +392,35 @@ export const priceWatches = pgTable(
   (t) => [
     uniqueIndex('price_watches_user_product_idx').on(t.userId, t.merchantId, t.matchKey),
     index('price_watches_merchant_idx').on(t.merchantId),
+  ],
+);
+
+/**
+ * A word somebody watches, such as "milk": every current deal that matches is shown. It names no
+ * product or chain, unlike a price watch.
+ */
+export const watchWords = pgTable(
+  'watch_words',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    /** As it was typed. */
+    word: text('word').notNull(),
+    wordKey: text('word_key').notNull(),
+    /** Either end of the price range may be open. */
+    minCents: integer('min_cents'),
+    maxCents: integer('max_cents'),
+    /** Which stores are favourites is kept on the phone. */
+    favoritesOnly: boolean('favorites_only').default(false).notNull(),
+    sort: text('sort').$type<WatchSort>().default('price').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex('watch_words_user_word_idx').on(t.userId, t.wordKey),
+    check('watch_words_range_check', sql`${t.minCents} >= 0 AND ${t.maxCents} >= 0 AND ${t.minCents} <= ${t.maxCents}`),
   ],
 );
 

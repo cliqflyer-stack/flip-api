@@ -4,14 +4,22 @@ import { DEAL_SORTS, findDeal, searchDeals } from '../services/deal-search.js';
 import { sendError } from '../services/http-errors.js';
 import { PRODUCT_ID_RE } from '../services/list-products.js';
 import { SEARCH_RATE_LIMIT } from '../services/rate-limits.js';
+import { cents } from './watch-words.js';
 
 const id = z.string().regex(PRODUCT_ID_RE);
+
+/** Favourite stores can be sent as a filter, so this follows how many somebody may have. */
+const MAX_STORES = 200;
 
 const searchSchema = z
   .object({
     query: z.string().trim().min(2).max(80),
     cityId: z.string().regex(/^[a-z0-9-]{1,80}$/).optional(),
-    merchantIds: z.array(id).max(20).optional(),
+    merchantIds: z.array(id).max(MAX_STORES).optional(),
+    firstMerchantIds: z.array(id).max(MAX_STORES).optional(),
+    wholeWords: z.boolean().optional(),
+    minCents: cents.nullish(),
+    maxCents: cents.nullish(),
     onSale: z.boolean().optional(),
     sort: z.enum(DEAL_SORTS).default('relevance'),
     limit: z.number().int().min(1).max(50).default(20),

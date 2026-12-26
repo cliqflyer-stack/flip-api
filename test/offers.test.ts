@@ -42,7 +42,7 @@ describe('POST /api/v1/search/offers', () => {
     ['with an unknown sort', { query: 'pepsi', sort: 'cheap' }, 'VALIDATION_ERROR'],
     ['with too large a page', { query: 'pepsi', limit: 51 }, 'VALIDATION_ERROR'],
     ['with a malformed city', { query: 'pepsi', cityId: 'Markham, ON' }, 'VALIDATION_ERROR'],
-    ['with too many stores', { query: 'pepsi', merchantIds: Array(21).fill('m') }, 'VALIDATION_ERROR'],
+    ['with too many stores', { query: 'pepsi', merchantIds: Array(201).fill('m') }, 'VALIDATION_ERROR'],
     ['with unknown fields', { query: 'pepsi', page: 2 }, 'VALIDATION_ERROR'],
   ])('rejects a search %s', async (_name, payload, code) => {
     const res = await post(payload);

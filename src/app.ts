@@ -22,7 +22,9 @@ import { locationRoutes } from './routes/locations.js';
 import { shareRoutes } from './routes/share.js';
 import { legalRoutes } from './routes/legal.js';
 import { shoppingListRoutes } from './routes/shopping-list.js';
+import { listSharingRoutes } from './routes/list-sharing.js';
 import { searchHistoryRoutes } from './routes/search-history.js';
+import { watchWordRoutes } from './routes/watch-words.js';
 import { watchlistRoutes } from './routes/watchlist.js';
 import { pushDeviceRoutes } from './routes/push-devices.js';
 import { getJwtSecret } from './services/auth.js';
@@ -115,8 +117,10 @@ export async function buildApp(options: AppOptions = {}): Promise<FastifyInstanc
   await fastify.register(shareRoutes);
   await fastify.register(legalRoutes);
   await fastify.register(shoppingListRoutes);
+  await fastify.register(listSharingRoutes);
   await fastify.register(searchHistoryRoutes);
   await fastify.register(watchlistRoutes);
+  await fastify.register(watchWordRoutes);
   await fastify.register(pushDeviceRoutes);
 
   // Root route

@@ -120,9 +120,12 @@ const publicWrites = [
   // Read-only price lookups for a watch list kept on the phone.
   '/api/v1/watchlist/start',
   '/api/v1/watchlist/preview',
+  // Read-only: the current deals for watched words.
+  '/api/v1/watch-words/deals',
 ];
 // Writes any signed-in user may make on their own account; covered in account-email.test.ts,
-// lists.integration.test.ts, guest-watchlist.integration.test.ts and search-history.integration.test.ts.
+// lists.integration.test.ts, list-sharing.integration.test.ts, guest-watchlist.integration.test.ts,
+// watch-words.integration.test.ts and search-history.integration.test.ts.
 const selfServiceWrites = [
   'POST /api/v1/auth/me/delete',
   'PATCH /api/v1/auth/me/email',
@@ -132,10 +135,19 @@ const selfServiceWrites = [
   'PATCH /api/v1/me/list/:productId',
   'DELETE /api/v1/me/list/:productId',
   'POST /api/v1/me/list/merge',
+  'DELETE /api/v1/me/list-sharing',
+  'DELETE /api/v1/me/list-sharing/people/:userId',
+  'POST /api/v1/me/list-sharing/invites',
+  'POST /api/v1/me/list-sharing/invites/preview',
+  'POST /api/v1/me/list-sharing/invites/accept',
   'POST /api/v1/me/watchlist',
   'POST /api/v1/me/watchlist/merge',
   'PATCH /api/v1/me/watchlist/:id',
   'DELETE /api/v1/me/watchlist/:id',
+  'POST /api/v1/me/watch-words',
+  'POST /api/v1/me/watch-words/merge',
+  'PATCH /api/v1/me/watch-words/:id',
+  'DELETE /api/v1/me/watch-words/:id',
   'PUT /api/v1/me/push-device',
   'POST /api/v1/me/search-history',
   'DELETE /api/v1/me/search-history',
