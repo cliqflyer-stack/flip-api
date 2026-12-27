@@ -149,6 +149,7 @@ const selfServiceWrites = [
   'PATCH /api/v1/me/watch-words/:id',
   'DELETE /api/v1/me/watch-words/:id',
   'PUT /api/v1/me/push-device',
+  'DELETE /api/v1/me/push-device',
   'POST /api/v1/me/search-history',
   'DELETE /api/v1/me/search-history',
   'DELETE /api/v1/me/search-history/:id',
