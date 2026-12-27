@@ -21,7 +21,7 @@ describe.skipIf(!local)('lists and price alerts (Postgres)', async () => {
   const { buildApp } = await import('../src/app.js');
   const { queueAlerts, sendAlerts, checkReceipts } = await import('../src/services/price-watch/alerts.js');
   const { PushRetryableError } = await import('../src/services/price-watch/push.js');
-  const { merchants, flyers, products, hotspots, users, priceWatches, priceAlerts, pushDevices } = schema;
+  const { merchants, flyers, products, hotspots, users, priceWatches, priceAlerts, pushDevices, storeLocations } = schema;
 
   let app: FastifyInstance;
   let ann: string;
@@ -90,6 +90,7 @@ describe.skipIf(!local)('lists and price alerts (Postgres)', async () => {
         ['PATCH', '/api/v1/me/watchlist/x'],
         ['DELETE', '/api/v1/me/watchlist/x'],
         ['PUT', '/api/v1/me/push-device'],
+        ['DELETE', '/api/v1/me/push-device'],
       ] as const) {
         const res = await call(method, path);
         expect([path, res.statusCode]).toEqual([path, 401]);
@@ -447,6 +448,81 @@ describe.skipIf(!local)('lists and price alerts (Postgres)', async () => {
       await registerPhone(bob);
       const rows = await db.select({ email: users.email }).from(pushDevices).innerJoin(users, eq(users.id, pushDevices.userId));
       expect(rows).toEqual([{ email: 'bob@example.test' }]);
+    });
+
+    it('sends one notification for several drops on the same phone', async () => {
+      await registerPhone();
+      await addProduct('chips', 'f1', 'nofrills', 'Chips', '4.00', '200 g');
+      await watchWithBell();
+      const chips = (await call('POST', '/api/v1/me/watchlist', ann, { productId: 'chips' })).json().item.id as string;
+      await call('PATCH', `/api/v1/me/watchlist/${chips}`, ann, { notify: true });
+      await db.update(products).set({ offerPrice: '6.49' }).where(eq(products.id, 'pepsi'));
+      await db.update(products).set({ offerPrice: '3.00' }).where(eq(products.id, 'chips'));
+
+      expect(await run()).toBe(2);
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toMatchObject({ title: '2 price drops on your watch list', data: { view: 'watchlist' } });
+      const alerts = await db.select().from(priceAlerts);
+      expect(alerts.map((a) => a.status)).toEqual(['sent', 'sent']);
+      expect(new Set(alerts.map((a) => a.ticketId)).size).toBe(1);
+
+      vi.mocked(push.receipts).mockImplementation(async (ids) => new Map(ids.map((id) => [id, { ok: true, gone: false }])));
+      await checkReceipts(push, new Date(Date.now() + 20 * 60_000));
+      expect(vi.mocked(push.receipts).mock.calls[0]![0]).toHaveLength(1);
+      expect((await db.select().from(priceAlerts)).map((a) => a.status)).toEqual(['delivered', 'delivered']);
+    });
+
+    describe('in the city of the shopper', () => {
+      const inFlyerOf = async (city: string, id: string, price: string) => {
+        await db
+          .insert(storeLocations)
+          .values({ id: `loc_${id}`, merchantId: 'nofrills', name: city, address: '1 Main St', city, province: 'ON', postalCode: 'L3R 0G5' });
+        await addFlyer(id, 'nofrills', { storeLocationId: `loc_${id}`, validTo: new Date(Date.now() + DAY) });
+        await addProduct(`pepsi_${id}`, id, 'nofrills', 'Pepsi Original', price);
+      };
+      const livesIn = (city: string) =>
+        db.update(users).set({ preferredCityId: city }).where(eq(users.email, 'ann@example.test'));
+
+      it('says nothing about a drop in another city', async () => {
+        await livesIn('markham-on');
+        await registerPhone();
+        await watchWithBell();
+        await inFlyerOf('Brantford', 'away', '5.99');
+        expect(await run()).toBe(0);
+        await inFlyerOf('Markham', 'home', '6.49');
+        expect(await run()).toBe(1);
+        expect(messages[0]).toMatchObject({ data: { flyerId: 'home' } });
+      });
+
+      it('is not silenced by a lower price elsewhere when the bell is turned on', async () => {
+        await livesIn('markham-on');
+        await registerPhone();
+        await inFlyerOf('Brantford', 'away', '5.99');
+        await watchWithBell();
+        await inFlyerOf('Markham', 'home', '6.49');
+        expect(await run()).toBe(1);
+      });
+
+      it('tells someone without a city about any of them', async () => {
+        await registerPhone();
+        await watchWithBell();
+        await inFlyerOf('Brantford', 'away', '5.99');
+        expect(await run()).toBe(1);
+      });
+    });
+
+    it('stops on a phone where alerts are switched off, and keeps the bell', async () => {
+      await registerPhone();
+      await registerPhone(bob, 'ExponentPushToken[bob-phone]');
+      await watchWithBell();
+      expect((await call('DELETE', '/api/v1/me/push-device', ann)).statusCode).toBe(204);
+      expect((await call('DELETE', '/api/v1/me/push-device', ann)).statusCode).toBe(204);
+      expect((await db.select().from(pushDevices)).map((d) => d.token)).toEqual(['ExponentPushToken[bob-phone]']);
+      await nextFlyer('6.49');
+      expect(await run()).toBe(0);
+      expect((await db.select().from(priceWatches))[0]?.notify).toBe(true);
+      await registerPhone();
+      expect(await run()).toBe(1);
     });
 
     it('refuses a token that is not from Expo', async () => {

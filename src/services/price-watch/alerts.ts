@@ -3,8 +3,8 @@ import type { FastifyBaseLogger } from 'fastify';
 import { db } from '../../db/index.js';
 import { merchants, priceAlerts, priceWatches, pushDevices, users } from '../../db/schema.js';
 import { newId } from '../sessions.js';
-import { currentOffers, offersFor } from './offers.js';
-import { PUSH_BATCH, PushRetryableError, type PushSender } from './push.js';
+import { currentOffers, inCity, offersFor } from './offers.js';
+import { PUSH_BATCH, PushRetryableError, type PushMessage, type PushSender } from './push.js';
 
 const MAX_ATTEMPTS = 3;
 /** A send that never reported back may have gone out, so it is given up rather than repeated. */
@@ -49,22 +49,22 @@ export async function queueAlerts(now: Date): Promise<number> {
 
     // Only people with a phone to notify. Others hear of the drop once they register one.
     const rows = await tx
-      .select({ watch: priceWatches, deviceId: pushDevices.id })
+      .select({ watch: priceWatches, deviceId: pushDevices.id, cityId: users.preferredCityId })
       .from(priceWatches)
       .innerJoin(users, eq(priceWatches.userId, users.id))
       .innerJoin(pushDevices, eq(pushDevices.userId, users.id))
       .where(and(eq(priceWatches.notify, true), eq(users.isActive, true)));
-    const watches = new Map<string, { watch: (typeof rows)[number]['watch']; devices: string[] }>();
-    for (const { watch, deviceId } of rows) {
-      const entry = watches.get(watch.id) ?? { watch, devices: [] };
+    const watches = new Map<string, { watch: (typeof rows)[number]['watch']; cityId: string | null; devices: string[] }>();
+    for (const { watch, deviceId, cityId } of rows) {
+      const entry = watches.get(watch.id) ?? { watch, cityId, devices: [] };
       entry.devices.push(deviceId);
       watches.set(watch.id, entry);
     }
 
     const offers = await currentOffers([...new Set(rows.map((r) => r.watch.merchantId))], now);
     let queued = 0;
-    for (const { watch, devices } of watches.values()) {
-      const best = offersFor(watch, offers)[0];
+    for (const { watch, cityId, devices } of watches.values()) {
+      const best = offersFor(watch, inCity(offers, cityId))[0];
       if (!best) continue;
       const decision = decide(watch, best.priceCents);
       if (decision === 'nothing') continue;
@@ -97,6 +97,49 @@ const setStatus = (ids: string[], values: Partial<typeof priceAlerts.$inferInser
 
 const money = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 
+export interface Drop {
+  watchId: string;
+  name: string;
+  merchantName: string;
+  priceCents: number;
+  baselineCents: number;
+  flyerId: string;
+  productId: string;
+}
+
+/** How many products a grouped notification names before "and 2 more". */
+const NAMED_DROPS = 2;
+
+/** One notification for everything that dropped, so a phone never gets a row of them at once. */
+export function alertMessage(to: string, queued: Drop[]): PushMessage {
+  // A price that fell again while it was waiting is only told at its lowest.
+  const lowest = new Map<string, Drop>();
+  for (const drop of queued) {
+    const known = lowest.get(drop.watchId);
+    if (!known || drop.priceCents < known.priceCents) lowest.set(drop.watchId, drop);
+  }
+  const drops = [...lowest.values()];
+  const first = drops[0]!;
+  const data = { flyerId: first.flyerId, productId: first.productId };
+  if (drops.length === 1) {
+    return {
+      to,
+      title: `Price drop: ${first.name}`,
+      body: `Now ${money(first.priceCents)} at ${first.merchantName}. It was ${money(first.baselineCents)} when you added it.`,
+      data,
+    };
+  }
+  const named = drops.slice(0, NAMED_DROPS).map((drop) => `${drop.name} ${money(drop.priceCents)}`);
+  const more = drops.length - named.length;
+  return {
+    to,
+    title: `${drops.length} price drops on your watch list`,
+    body: more > 0 ? `${named.join(', ')} and ${more} more.` : `${named.join(' and ')}.`,
+    // Apps from before grouping do not know `view`; they open the first product.
+    data: { ...data, view: 'watchlist' },
+  };
+}
+
 /** Sends what is queued. Returns how many alerts Expo accepted. */
 export async function sendAlerts(push: PushSender, log: FastifyBaseLogger): Promise<number> {
   let sent = 0;
@@ -112,7 +155,8 @@ export async function sendAlerts(push: PushSender, log: FastifyBaseLogger): Prom
             .select({ id: priceAlerts.id })
             .from(priceAlerts)
             .where(eq(priceAlerts.status, 'pending'))
-            .orderBy(asc(priceAlerts.createdAt))
+            // One check queues everything at the same time: this keeps a phone's alerts together.
+            .orderBy(asc(priceAlerts.createdAt), asc(priceAlerts.deviceId))
             .limit(PUSH_BATCH)
             .for('update', { skipLocked: true }),
         ),
@@ -134,15 +178,27 @@ export async function sendAlerts(push: PushSender, log: FastifyBaseLogger): Prom
     const ready = rows.filter((r) => r.watch.notify);
     if (ready.length === 0) continue;
 
+    const phones = new Map<string, typeof ready>();
+    for (const row of ready) phones.set(row.alert.deviceId, [...(phones.get(row.alert.deviceId) ?? []), row]);
+    const groups = [...phones.values()];
+
     let results;
     try {
       results = await push.send(
-        ready.map(({ alert, watch, token, merchantName }) => ({
-          to: token,
-          title: `Price drop: ${watch.name}`,
-          body: `Now ${money(alert.priceCents)} at ${merchantName}. It was ${money(watch.baselineCents)} when you added it.`,
-          data: { flyerId: alert.flyerId, productId: alert.productId },
-        })),
+        groups.map((group) =>
+          alertMessage(
+            group[0]!.token,
+            group.map(({ alert, watch, merchantName }) => ({
+              watchId: watch.id,
+              name: watch.name,
+              merchantName,
+              priceCents: alert.priceCents,
+              baselineCents: watch.baselineCents,
+              flyerId: alert.flyerId,
+              productId: alert.productId,
+            })),
+          ),
+        ),
       );
     } catch (err) {
       const retryable = err instanceof PushRetryableError;
@@ -155,14 +211,15 @@ export async function sendAlerts(push: PushSender, log: FastifyBaseLogger): Prom
     }
 
     const gone: string[] = [];
-    for (const [i, { alert }] of ready.entries()) {
+    for (const [i, group] of groups.entries()) {
+      const ids = group.map((r) => r.alert.id);
       const result = results[i];
       if (result?.ok) {
-        sent += 1;
-        await setStatus([alert.id], { status: 'sent', ticketId: result.ticketId });
+        sent += ids.length;
+        await setStatus(ids, { status: 'sent', ticketId: result.ticketId });
       } else {
-        await setStatus([alert.id], { status: 'failed' });
-        if (result?.gone) gone.push(alert.deviceId);
+        await setStatus(ids, { status: 'failed' });
+        if (result?.gone) gone.push(group[0]!.alert.deviceId);
       }
     }
     if (gone.length > 0) await db.delete(pushDevices).where(inArray(pushDevices.id, gone));
@@ -188,7 +245,7 @@ export async function checkReceipts(push: PushSender, now: Date): Promise<void> 
     .limit(RECEIPT_BATCH);
   if (waiting.length === 0) return;
 
-  const receipts = await push.receipts(waiting.map((w) => w.ticketId!));
+  const receipts = await push.receipts([...new Set(waiting.map((w) => w.ticketId!))]);
   const gone: string[] = [];
   for (const { id, ticketId, deviceId } of waiting) {
     const receipt = receipts.get(ticketId!);

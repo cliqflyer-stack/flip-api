@@ -1,3 +1,4 @@
+import { and, eq } from 'drizzle-orm';
 import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { db } from '../db/index.js';
@@ -32,6 +33,20 @@ export async function pushDeviceRoutes(fastify: FastifyInstance) {
         .values({ id: newId('dev'), token: body.data.token, ...owner })
         // The same phone, possibly now used by someone else.
         .onConflictDoUpdate({ target: pushDevices.token, set: { ...owner, updatedAt: new Date() } });
+      return reply.status(204).send();
+    },
+  );
+
+  // Alerts switched off on this phone. The bells keep their setting, for the account's other
+  // phones and for when alerts are switched on again.
+  fastify.delete(
+    '/api/v1/me/push-device',
+    { preParsing: requireUser, config: { rateLimit: LIST_RATE_LIMIT } },
+    async (req, reply) => {
+      if (!req.sessionFamilyId) return sendError(reply, 409, 'SESSION_REQUIRED', 'Please try again in a moment.');
+      await db
+        .delete(pushDevices)
+        .where(and(eq(pushDevices.userId, req.userId), eq(pushDevices.familyId, req.sessionFamilyId)));
       return reply.status(204).send();
     },
   );
