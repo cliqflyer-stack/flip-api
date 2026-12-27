@@ -39,8 +39,11 @@ describe.skipIf(!local)('account deletion (Postgres)', async () => {
     refreshTokens: schema.refreshTokens,
     passwordResetTokens: schema.passwordResetTokens,
     shoppingListItems: schema.shoppingListItems,
+    shoppingListMembers: schema.shoppingListMembers,
+    shoppingListInvites: schema.shoppingListInvites,
     aiSearchHistory: schema.aiSearchHistory,
     priceWatches: schema.priceWatches,
+    watchWords: schema.watchWords,
     pushDevices: schema.pushDevices,
     priceAlerts: schema.priceAlerts,
   };
@@ -64,10 +67,14 @@ describe.skipIf(!local)('account deletion (Postgres)', async () => {
     const tag = `${userId}_x`;
     await db.insert(schema.passwordResetTokens).values({ id: `prt_${tag}`, userId, tokenHash: `h_${tag}`, expiresAt: soon });
     await db.insert(schema.shoppingListItems).values({ userId, productId: 'p1', merchantName: 'Shop', name: 'Milk', imageUrl: '' });
+    await db.insert(users).values({ id: 'friend', email: 'friend@example.test', name: 'Friend' }).onConflictDoNothing();
+    await db.insert(schema.shoppingListMembers).values({ userId, ownerId: 'friend' });
+    await db.insert(schema.shoppingListInvites).values({ id: `i_${tag}`, inviterId: userId, tokenHash: `ih_${tag}`, expiresAt: soon });
     await db.insert(schema.aiSearchHistory).values({ userId, id: 's1', query: 'milk', queryKey: 'milk', searchedAt: new Date() });
     await db.insert(schema.priceWatches).values({
       id: `w_${tag}`, userId, merchantId: 'm1', matchKey: 'milk', productId: 'p1', name: 'Milk', imageUrl: '', baselineCents: 500,
     });
+    await db.insert(schema.watchWords).values({ id: `ww_${tag}`, userId, word: 'Milk', wordKey: 'milk' });
     await db.insert(schema.pushDevices).values({ id: `d_${tag}`, userId, token: `t_${tag}`, platform: 'ios', familyId: 'fam' });
     await db.insert(schema.priceAlerts).values({
       id: `a_${tag}`, watchId: `w_${tag}`, deviceId: `d_${tag}`, priceCents: 400, productId: 'p1', flyerId: 'f1',
@@ -104,7 +111,7 @@ describe.skipIf(!local)('account deletion (Postgres)', async () => {
     expect(res.statusCode).toBe(204);
     expect(res.body).toBe('');
 
-    expect((await db.select().from(users)).map((u) => u.id)).toEqual([bob.user.id]);
+    expect((await db.select().from(users)).map((u) => u.id).sort()).toEqual([bob.user.id, 'friend'].sort());
     expect(Object.values(await counts())).toEqual(Object.values(personal).map(() => 1));
   });
 

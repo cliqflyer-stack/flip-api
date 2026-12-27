@@ -195,23 +195,87 @@ export async function getPlaceDetails(placeId: string, sessionToken?: string): P
   return toPlaceDetails(data as Parameters<typeof toPlaceDetails>[0]);
 }
 
+/** The town a point is in, as an address would name it. */
+export interface Town {
+  city: string;
+  /** Two-letter province or state code. */
+  province: string;
+}
+
 /**
- * Turns a Canadian postal code into a point, for finding the nearest city. Only the point is
- * returned; callers must not store it. Returns null when Google finds nothing.
+ * The town in an address: the municipality, never the county, region or province. Places outside
+ * a named locality (rural Ontario townships, say) carry the municipality one level up.
  */
-export async function geocodePostalCode(postalCode: string): Promise<{ latitude: number; longitude: number } | null> {
+export function townFrom(parts: AddressComponent[]): Town | null {
+  const city = (
+    component(parts, 'locality') ||
+    component(parts, 'postal_town') ||
+    component(parts, 'administrative_area_level_3') ||
+    component(parts, 'sublocality')
+  ).trim();
+  const province = component(parts, 'administrative_area_level_1', true).trim();
+  return city && province ? { city, province } : null;
+}
+
+/**
+ * Turns a Canadian postal code into a point and the town it belongs to, for finding the nearest
+ * city. Callers must not store the point. Returns null when Google finds nothing.
+ */
+export async function geocodePostalCode(
+  postalCode: string,
+): Promise<{ latitude: number; longitude: number; town: Town | null } | null> {
   const data = (await callPlaces('/places:searchText', {
     method: 'POST',
-    fieldMask: 'places.location',
+    fieldMask: 'places.location,places.addressComponents',
     body: JSON.stringify({
       textQuery: `${postalCode}, Canada`,
       regionCode: 'ca',
       languageCode: 'en',
       maxResultCount: 1,
     }),
-  })) as { places?: Array<{ location?: { latitude?: number; longitude?: number } }> };
+  })) as {
+    places?: Array<{ location?: { latitude?: number; longitude?: number }; addressComponents?: AddressComponent[] }>;
+  };
 
-  const loc = data.places?.[0]?.location;
+  const place = data.places?.[0];
+  const loc = place?.location;
   if (typeof loc?.latitude !== 'number' || typeof loc?.longitude !== 'number') return null;
-  return { latitude: loc.latitude, longitude: loc.longitude };
+  return { latitude: loc.latitude, longitude: loc.longitude, town: townFrom(place?.addressComponents ?? []) };
+}
+
+const TOWN_SEARCH_RADIUS_M = 10_000;
+const TOWN_SEARCH_RESULTS = 5;
+
+/**
+ * The town a device is in, read from the addresses closest to it. Several are compared so one
+ * odd listing, or one just across a town line, does not decide it; a tie goes to the closest.
+ * The point is rounded to about 100 m first: Google needs the area, not the exact position.
+ */
+export async function townAt(latitude: number, longitude: number): Promise<Town | null> {
+  const round = (degrees: number) => Number(degrees.toFixed(3));
+  const data = (await callPlaces('/places:searchNearby', {
+    method: 'POST',
+    fieldMask: 'places.addressComponents',
+    body: JSON.stringify({
+      locationRestriction: {
+        circle: { center: { latitude: round(latitude), longitude: round(longitude) }, radius: TOWN_SEARCH_RADIUS_M },
+      },
+      rankPreference: 'DISTANCE',
+      languageCode: 'en',
+      maxResultCount: TOWN_SEARCH_RESULTS,
+    }),
+  })) as { places?: Array<{ addressComponents?: AddressComponent[] }> };
+
+  const votes = new Map<string, { town: Town; count: number }>();
+  for (const place of data.places ?? []) {
+    const town = townFrom(place.addressComponents ?? []);
+    if (!town) continue;
+    const key = `${town.city}|${town.province}`.toLowerCase();
+    const seen = votes.get(key);
+    if (seen) seen.count += 1;
+    else votes.set(key, { town, count: 1 });
+  }
+  let best: { town: Town; count: number } | null = null;
+  for (const vote of votes.values()) if (!best || vote.count > best.count) best = vote;
+  return best?.town ?? null;
 }
