@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { offerStatus, toCents } from '../src/services/list-products.js';
-import { decide, isDaytime } from '../src/services/price-watch/alerts.js';
+import { alertMessage, decide, isDaytime, type Drop } from '../src/services/price-watch/alerts.js';
 import { isSameProduct, matchKey, normalizeUpc } from '../src/services/price-watch/match.js';
+import { inCity } from '../src/services/price-watch/offers.js';
 import { priceStatus } from '../src/services/price-watch/watchlist.js';
 
 const key = (name: string, brand = '', unit: string | null = 'each') => matchKey({ name, brand, unit });
@@ -80,5 +81,47 @@ describe('alerts', () => {
     expect(isDaytime(new Date('2026-12-17T14:00:00Z'))).toBe(true); // 9:00
     expect(isDaytime(new Date('2026-12-18T01:00:00Z'))).toBe(false); // 20:00
     expect(isDaytime(new Date('2026-07-01T13:00:00Z'))).toBe(true); // 9:00
+  });
+});
+
+describe('alertMessage', () => {
+  const drop = (name: string, priceCents: number, watchId = name): Drop => ({
+    watchId,
+    name,
+    merchantName: 'No Frills',
+    priceCents,
+    baselineCents: 999,
+    flyerId: `f_${name}`,
+    productId: `p_${name}`,
+  });
+
+  it('names the store and both prices for one drop', () => {
+    expect(alertMessage('t', [drop('Pepsi', 649)])).toEqual({
+      to: 't',
+      title: 'Price drop: Pepsi',
+      body: 'Now $6.49 at No Frills. It was $9.99 when you added it.',
+      data: { flyerId: 'f_Pepsi', productId: 'p_Pepsi' },
+    });
+  });
+  it('groups several, and counts those it does not name', () => {
+    const two = alertMessage('t', [drop('Pepsi', 649), drop('Bread', 200)]);
+    expect([two.title, two.body]).toEqual(['2 price drops on your watch list', 'Pepsi $6.49 and Bread $2.00.']);
+    const four = alertMessage('t', [drop('Pepsi', 649), drop('Bread', 200), drop('Milk', 300), drop('Eggs', 400)]);
+    expect(four.body).toBe('Pepsi $6.49, Bread $2.00 and 2 more.');
+    expect(four.data).toEqual({ flyerId: 'f_Pepsi', productId: 'p_Pepsi', view: 'watchlist' });
+  });
+  it('tells a product that fell twice only once, at its lowest price', () => {
+    const message = alertMessage('t', [drop('Pepsi', 649), drop('Pepsi', 599)]);
+    expect(message.body).toContain('Now $5.99');
+  });
+});
+
+describe('inCity', () => {
+  const offers = [{ cityId: 'markham-on' }, { cityId: 'brantford-on' }, { cityId: null }];
+  it('keeps the own city and flyers for the whole chain', () => {
+    expect(inCity(offers, 'markham-on')).toEqual([{ cityId: 'markham-on' }, { cityId: null }]);
+  });
+  it('keeps everything when no city was picked', () => {
+    expect(inCity(offers, null)).toEqual(offers);
   });
 });

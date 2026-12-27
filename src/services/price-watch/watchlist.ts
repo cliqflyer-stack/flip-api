@@ -4,7 +4,7 @@ import { merchants, priceWatches, users } from '../../db/schema.js';
 import { CURRENCY, findListedProducts, type ListedProduct } from '../list-products.js';
 import { newId } from '../sessions.js';
 import { matchKey, normalizeUpc } from './match.js';
-import { currentOffers, offersFor, type Offer, type Watch } from './offers.js';
+import { currentOffers, inCity, offersFor, type Offer, type Watch } from './offers.js';
 
 export const MAX_WATCHES = 100;
 
@@ -154,9 +154,16 @@ export async function addWatch(userId: string, productId: string): Promise<AddWa
 /** Turns alerts on or off. A drop that is already on screen is not announced again. */
 export async function setNotify(userId: string, watchId: string, notify: boolean): Promise<WatchItem | null> {
   const mine = and(eq(priceWatches.id, watchId), eq(priceWatches.userId, userId));
-  const [watch] = await db.select().from(priceWatches).where(mine);
-  if (!watch) return null;
-  const current = offersFor(watch, await currentOffers([watch.merchantId], new Date()))[0]?.priceCents ?? null;
+  const [row] = await db
+    .select({ watch: priceWatches, cityId: users.preferredCityId })
+    .from(priceWatches)
+    .innerJoin(users, eq(priceWatches.userId, users.id))
+    .where(mine);
+  if (!row) return null;
+  const { watch } = row;
+  // Compared like the alerts are: a lower price in another city must not silence one here.
+  const offers = inCity(await currentOffers([watch.merchantId], new Date()), row.cityId);
+  const current = offersFor(watch, offers)[0]?.priceCents ?? null;
   const [updated] = await db
     .update(priceWatches)
     .set({ notify, lastNotifiedCents: current !== null && current < watch.baselineCents ? current : null })
